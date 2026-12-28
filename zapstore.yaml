@@ -12,7 +12,11 @@ description: |
   problems out of one: the legs still kick and the arms still swing. Last five
   minutes together, until the temple bell. Play alone, with up to four phones on
   the same Wi-Fi or hotspot, or with two over Bluetooth. No accounts, no internet,
-  no ads. An early version, still being worked on.
+  no ads.
+
+  An early version, still being worked on. Wi-Fi play is not encrypted, so play on
+  networks you trust. On a poor connection, the phone that joined can get the
+  warning of an attack late.
 license: MIT
 website: https://github.com/decented/severending
 tags: [game, action, coop, multiplayer, bluetooth]
