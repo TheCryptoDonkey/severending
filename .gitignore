@@ -1,0 +1,8 @@
+/target
+*.apk
+*.keystore
+# Made by the scripts in art/.
+*.blend
+*.blend1
+__pycache__/
+docs/local/

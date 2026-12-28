@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["crates/sev-sim", "crates/sev-net", "crates/sev-render", "crates/sev-stage", "crates/sev-audio", "app"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+authors = ["decented"]
+
+# Same profiles as Stampede and Twang Thang on purpose: they share CARGO_TARGET_DIR.
+[profile.dev]
+debug = 0
+opt-level = 1
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 4

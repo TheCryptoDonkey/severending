@@ -1,0 +1,19 @@
+[package]
+name = "sev-net"
+description = "Severending: sessions, prediction and local links."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sev-sim = { path = "../sev-sim" }
+glam = "0.29"
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+log = "0.4"
+if-addrs = "0.13"
+getrandom = "0.3"
+siphasher = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

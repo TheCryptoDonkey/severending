@@ -1,0 +1,2353 @@
+//! The whole app minus the window: screens, the run, input, sound and settings. The window (`shell`) and
+//! the screenshot mode (`shot`) both drive this.
+
+use crate::audio_glue::{Audio, SoundPlace};
+use crate::bot::Bot;
+use crate::cli::Options;
+use crate::control::{ground_forward, Control};
+use crate::gesture::{Layout, Touches};
+use crate::net_glue::{self, Run, WifiBrowser};
+use crate::platform::bt::{self, RadioState};
+use crate::platform::haptics::Pulse;
+use crate::platform::Platform;
+use crate::settings::{
+    place_key, random_guest, Best, Graphics, Save, Settings, NEEDED, TEXT_SCALES,
+};
+use crate::stage_glue::{Rumble, Stage, StageOptions};
+use crate::ui::captions::Captions;
+use crate::ui::hud::{hud, pause_rect, HudIn, HudState};
+use crate::ui::menus::{self, Cmd};
+use crate::ui::tip::Tips;
+use crate::ui::where_to::{self, Stills, FINISHED};
+use crate::ui::{self, credits, night, room, tryout, Input, Scroll, Ui};
+use egui::{pos2, vec2, Pos2, Rect};
+use glam::Vec2;
+use sev_audio::{Mood, Sfx};
+use sev_net::{Carrier, Phase, Room, View};
+use sev_render::{Library, Scene};
+use sev_sim::{lanterns, tune, Event, Place, PlayerInput, RunConfig, Scenario, Sim, Stance};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Title,
+    Nearby,
+    Join,
+    Practice,
+    Settings,
+    Credits,
+    /// The four places.
+    Where,
+    Licences,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TouchPhase {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+/// The desktop's test keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Act(sev_sim::Action),
+}
+
+/// Safe-area insets in points: left, top, right, bottom.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Insets {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+pub struct FrameIn {
+    pub dt: f32,
+    pub size_px: (u32, u32),
+    /// The window's own pixels per point.
+    pub native_ppp: f32,
+    pub mm_per_px: f32,
+    pub insets: Insets,
+}
+
+/// The UI's pixels per point: the short side is kept between 360 and 412 points, as on phones.
+pub fn ui_ppp(size_px: (u32, u32), native: f32) -> f32 {
+    let native = if native.is_finite() && native > 0.0 {
+        native
+    } else {
+        1.0
+    };
+    let short = size_px.0.min(size_px.1).max(1) as f32;
+    short / (short / native).clamp(360.0, 412.0)
+}
+
+/// How long somebody counts as having just joined.
+const JOINED_SECS: f64 = 4.0;
+/// How long Remove waits after the question has appeared, in seconds.
+const ASK_PAUSE: f64 = 0.4;
+/// A co-op session is kept going this long with the app in the background, then left.
+const AWAY_LIMIT: f32 = 60.0;
+/// How often a Bluetooth host asks the radio whether it is still advertising.
+const HOST_CHECK: f32 = 0.5;
+
+/// What to do once Bluetooth is allowed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Host,
+    Search,
+}
+
+pub struct Game {
+    pub opts: Options,
+    data_dir: Option<PathBuf>,
+    pub save: Save,
+    pub screen: Screen,
+    /// Settings shown over a paused run.
+    settings_over: bool,
+    pub run: Option<Box<dyn Run>>,
+    pub practice: bool,
+    pub carrier: Carrier,
+    pending: Option<Pending>,
+    /// Seconds since the last frame, uncapped.
+    real_dt: f32,
+    browser: Option<WifiBrowser>,
+    pub rooms: Vec<Room>,
+    /// A room of another version is near, over Wi-Fi. It is not among the rooms.
+    pub other_version: bool,
+    pub searching: f32,
+    pub note: Option<String>,
+    touches: Touches,
+    control: Control,
+    ui_input: Input,
+    pub hud: HudState,
+    pub stage: Stage,
+    /// A world with nobody doing anything, to stand the fair up behind the menus.
+    idle: View,
+    stills: Stills,
+    /// The places are up to host after choosing, rather than to practise.
+    pub to_host: bool,
+    /// The places shown over an open room.
+    pub choosing: bool,
+    /// How many the room last asked to join holds.
+    pub room_max: u8,
+    pub captions: Captions,
+    /// What has been explained since the app was started. Not in the save.
+    pub tips: Tips,
+    licences: Scroll,
+    settings_scroll: Scroll,
+    /// Since when a knock has gone unanswered.
+    pub connecting_since: Option<f64>,
+    /// The host has answered that knock: they are playing, and we get in at the next break.
+    pub told_to_wait: bool,
+    /// Who is in the room, and when each came in.
+    arrived: Vec<(String, f64)>,
+    /// The seat the host is being asked about, and whose it was when asked: seats move.
+    removing: Option<(u8, String, f64)>,
+    /// A setting has changed under a finger that is still down.
+    unsaved: bool,
+    /// The place the stage was built for.
+    stage_place: Place,
+    /// A place that could not be loaded, and is given up.
+    pub no_place: Option<Place>,
+    /// Whoever draws loads the places, and hands their stages over. Otherwise the game does it itself, at once.
+    pub stages_come: bool,
+    pub egui: egui::Context,
+    pub audio: Audio,
+    platform: Box<dyn Platform>,
+    pub time: f64,
+    screen_key: String,
+    screen_since: f64,
+    ended: Option<Ended>,
+    /// Lanterns that have had their turn on this results screen.
+    lanterns_sounded: usize,
+    credits: Scroll,
+    bot: Bot,
+    keys: [bool; 4],
+    pt_per_mm: f32,
+    mm_per_px: f32,
+    ppp: f32,
+    safe: Rect,
+    pub quit: bool,
+    awake: bool,
+    /// Seconds spent in the background with a session.
+    away: f32,
+    /// A pause has been asked for on the way to the background and the run has not stopped yet.
+    pause_sent: bool,
+    /// Scanning and the multicast lock were given up in the background.
+    released: bool,
+    /// Seconds to the next look at the hosting radio, and whether the note on screen is its complaint.
+    host_check: f32,
+    host_trouble: bool,
+    /// Text of the frame counter, written by whoever times the frames.
+    pub fps_line: String,
+}
+
+/// The records as they stood when a run finished.
+#[derive(Clone, Copy, Default)]
+struct Ended {
+    at: f64,
+    best: Best,
+    /// Lantern bits by place.
+    lanterns: [u8; 4],
+}
+
+fn bits(save: &Save) -> [u8; 4] {
+    Place::ALL.map(|p| save.lanterns_at(place_key(p)))
+}
+
+/// What the lanterns won since `before` have opened.
+fn opened(before: [u8; 4], save: &Save) -> Vec<String> {
+    let after = bits(save);
+    let count = |b: [u8; 4]| b.iter().map(|b| b.count_ones()).sum::<u32>();
+    let mut said = Vec::new();
+    for p in Place::ALL {
+        let need = NEEDED[p.index()];
+        if FINISHED.contains(&p) && count(before) < need && count(after) >= need {
+            said.push(format!("The {} is open", where_to::name(p)));
+        }
+    }
+    for p in Place::ALL {
+        if before[p.index()] & 1 == 0 && after[p.index()] & 1 != 0 {
+            said.push(format!("Endless is open: {}", where_to::name(p)));
+        }
+    }
+    said
+}
+
+fn apply_volumes(audio: &Audio, s: &Settings) {
+    audio.set_volumes(s.music, s.effects, s.background);
+}
+
+fn idle_view(save: &Save, place: Place) -> View {
+    let config = RunConfig {
+        scenario: Scenario::Quiet,
+        place,
+        ..RunConfig::default()
+    };
+    View {
+        world: Sim::new(config).world().clone(),
+        config,
+        seats: vec![sev_net::Seat {
+            guest: save.guest(),
+            ready: false,
+            connected: true,
+            gone: false,
+        }],
+        me: 0,
+        phase: Phase::Lobby,
+        rtt_ms: None,
+        partner_left: false,
+    }
+}
+
+fn save_file(opts: &Options) -> &'static str {
+    if opts.bot || opts.test_save {
+        Save::TEST_FILE
+    } else {
+        Save::FILE
+    }
+}
+
+/// The place last chosen, or the fair if that one cannot be chosen any more.
+fn chosen(save: &Save) -> Place {
+    let p = Place::ALL[save.last_place as usize % Place::ALL.len()];
+    if where_to::shut(save, p).is_none() {
+        p
+    } else {
+        Place::Fair
+    }
+}
+
+fn sound_place(p: Place) -> SoundPlace {
+    SoundPlace::ALL[p.index()]
+}
+
+impl Game {
+    pub fn new(
+        opts: Options,
+        data_dir: Option<PathBuf>,
+        library: &Library,
+        platform: Box<dyn Platform>,
+        audio: Audio,
+    ) -> Game {
+        let file = save_file(&opts);
+        let load = |dir: &std::path::Path| Save::load_from(dir, file);
+        let mut save = data_dir.as_deref().map(load).unwrap_or_else(|| {
+            // Screenshots are repeatable: no clock, no disk.
+            let mut save = Save::default();
+            (save.name, save.crest) = (crate::settings::guest_name(2, 0), 1);
+            save
+        });
+        save.settings.swap_hands |= opts.swap_hands;
+        let egui = egui::Context::default();
+        ui::install_fonts(&egui);
+        apply_volumes(&audio, &save.settings);
+        let idle = idle_view(&save, opts.place.unwrap_or_else(|| chosen(&save)));
+        let stage_place = opts.place.unwrap_or_default();
+        let stills = Stills::load(&egui);
+        let mut game = Game {
+            data_dir,
+            screen: Screen::Title,
+            settings_over: false,
+            run: None,
+            practice: false,
+            carrier: if opts.bluetooth {
+                Carrier::Bluetooth
+            } else {
+                Carrier::Wifi
+            },
+            pending: None,
+            real_dt: 0.0,
+            browser: None,
+            rooms: Vec::new(),
+            other_version: false,
+            searching: 0.0,
+            note: None,
+            touches: Touches::default(),
+            control: Control::default(),
+            ui_input: Input::default(),
+            hud: HudState::new(),
+            stage: Stage::new(library),
+            idle,
+            stills,
+            to_host: false,
+            choosing: false,
+            room_max: 2,
+            captions: Captions::default(),
+            tips: Tips::default(),
+            licences: Scroll::default(),
+            settings_scroll: Scroll::default(),
+            connecting_since: None,
+            told_to_wait: false,
+            arrived: Vec::new(),
+            removing: None,
+            unsaved: false,
+            stage_place,
+            no_place: None,
+            stages_come: false,
+            egui,
+            audio,
+            platform,
+            time: 0.0,
+            screen_key: String::new(),
+            screen_since: 0.0,
+            ended: None,
+            lanterns_sounded: 0,
+            credits: Default::default(),
+            bot: Bot::default(),
+            keys: [false; 4],
+            pt_per_mm: 6.3,
+            mm_per_px: 0.06,
+            ppp: 2.625,
+            safe: Rect::from_min_size(Pos2::ZERO, vec2(914.0, 411.0)),
+            quit: false,
+            awake: false,
+            away: 0.0,
+            pause_sent: false,
+            released: false,
+            host_check: 0.0,
+            host_trouble: false,
+            fps_line: String::new(),
+            save,
+            opts,
+        };
+        game.start_from_options();
+        game
+    }
+
+    /// `--host`, `--join-first` and `--scenario` go straight into a run or a room, and so does the scripted player.
+    fn start_from_options(&mut self) {
+        if self.opts.host {
+            self.perform(Cmd::Host);
+        } else if self.opts.join_first {
+            self.perform(Cmd::Search);
+        } else if self.opts.scenario.is_some()
+            || (self.opts.bot && (self.opts.shot.is_none() || self.opts.tryout))
+        {
+            self.perform(Cmd::StartPractice);
+        }
+    }
+
+    pub fn config(&self, players: u8) -> RunConfig {
+        let seed = self.opts.seed.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(1)
+        });
+        let s = &self.save.settings;
+        let place = self.chosen();
+        let scenario = if self.opts.tryout {
+            Scenario::Tryout
+        } else {
+            self.opts
+                .scenario
+                .unwrap_or_else(|| self.save.scenario(place))
+        };
+        RunConfig {
+            seed,
+            players,
+            scenario,
+            aim_assist: s.aim_help,
+            passages: s.passages,
+            adaptive: s.adaptive,
+            place,
+        }
+    }
+
+    /// Where the next run will be.
+    pub fn chosen(&self) -> Place {
+        if self.opts.tryout {
+            return Place::Fair;
+        }
+        self.opts.place.unwrap_or_else(|| chosen(&self.save))
+    }
+
+    /// What this app is called.
+    pub fn name(&self) -> &'static str {
+        if self.opts.tryout {
+            tryout::NAME
+        } else {
+            "Severending"
+        }
+    }
+
+    pub fn store(&self) {
+        if let Some(d) = &self.data_dir {
+            self.save.store_to(d, save_file(&self.opts));
+        }
+    }
+
+    fn phase(&self) -> Option<Phase> {
+        self.run.as_ref().map(|r| r.view().phase)
+    }
+
+    /// True while fingers are thumbs on the game rather than presses on controls.
+    fn playing(&self) -> bool {
+        self.phase() == Some(Phase::Playing) && !self.settings_over
+    }
+
+    /// `after` is the seconds between the last frame and this touch, for stroke speeds.
+    pub fn touch(&mut self, id: u64, phase: TouchPhase, px: (f32, f32), after: f32) {
+        let pt = pos2(px.0 / self.ppp, px.1 / self.ppp);
+        let mm = Vec2::new(px.0, px.1) * self.mm_per_px;
+        let t = (self.time + after.clamp(0.0, 0.1) as f64) as f32;
+        let game_finger = self.playing();
+        match phase {
+            TouchPhase::Down => {
+                self.ui_input.down(id, pt, self.time);
+                if game_finger && !pause_rect(self.safe).expand(4.0).contains(pt) {
+                    self.touches.down(id, mm, t);
+                }
+            }
+            TouchPhase::Move => {
+                self.ui_input.moved(id, pt);
+                self.touches.moved(id, mm, t);
+            }
+            TouchPhase::Up => {
+                self.ui_input.up(id, pt);
+                self.touches.up(id, mm, t);
+            }
+            TouchPhase::Cancel => {
+                self.ui_input.cancel(id);
+                self.touches.cancel(id);
+            }
+        }
+        for a in self.touches.take_actions() {
+            self.control.draw(a);
+        }
+    }
+
+    pub fn key(&mut self, key: Key, down: bool) {
+        match key {
+            Key::Up => self.keys[0] = down,
+            Key::Down => self.keys[1] = down,
+            Key::Left => self.keys[2] = down,
+            Key::Right => self.keys[3] = down,
+            Key::Act(a) => {
+                if down && self.playing() {
+                    self.control.draw(a);
+                }
+            }
+        }
+    }
+
+    /// Android's Back, or Escape.
+    pub fn back(&mut self) {
+        self.sound(Sfx::UiBack);
+        if self.settings_over || self.choosing {
+            (self.settings_over, self.choosing) = (false, false);
+            return;
+        }
+        if self.removing.take().is_some() {
+            return;
+        }
+        match self.phase() {
+            Some(Phase::Playing) => self.pause(),
+            Some(Phase::Paused { .. }) => self.resume(),
+            Some(Phase::Lobby) => self.perform(Cmd::Back),
+            Some(Phase::Connecting) => self.perform(Cmd::Rooms),
+            Some(Phase::Closed(sev_net::Closed::Removed)) => self.perform(Cmd::Rooms),
+            Some(Phase::Results | Phase::Interrupted | Phase::Closed(_)) => {
+                self.perform(Cmd::Leave)
+            }
+            // A countdown or a wait is left alone: one press must not throw a run away.
+            Some(_) => {}
+            None => match self.screen {
+                Screen::Title => self.quit = true,
+                Screen::Join => self.perform(Cmd::ChangeConnection),
+                _ => self.perform(Cmd::Back),
+            },
+        }
+    }
+
+    fn pause(&mut self) {
+        if let Some(r) = &mut self.run {
+            r.pause();
+        }
+        self.touches.clear();
+        self.control.clear();
+    }
+
+    fn resume(&mut self) {
+        if let Some(r) = &mut self.run {
+            r.resume();
+        }
+    }
+
+    /// The app is going behind something else.
+    pub fn background(&mut self) {
+        // Practice stops ticking altogether, so a count back into the run is stopped too.
+        if self.practice && matches!(self.phase(), Some(Phase::Resuming(_))) {
+            self.pause();
+        }
+        self.pause_if_playing();
+        self.touches.clear();
+        self.ui_input.spend_all();
+        self.keys = [false; 4];
+        self.audio.suspend();
+        self.platform.keep_screen_on(false);
+        self.awake = false;
+        self.store();
+    }
+
+    /// The app is out of sight altogether. Outside a session there is no reason to keep the radios busy.
+    pub fn hidden(&mut self) {
+        if self.run.is_some() || self.released {
+            return;
+        }
+        self.released = true;
+        if self.opts.tryout {
+            return;
+        }
+        if let Some(radio) = self.platform.bluetooth() {
+            radio.stop_scan();
+        }
+        self.platform.nearby(false);
+    }
+
+    pub fn foreground(&mut self) {
+        self.audio.resume();
+        self.away = 0.0;
+        self.pause_sent = false;
+        if !std::mem::take(&mut self.released) || self.run.is_some() || self.screen != Screen::Join
+        {
+            return;
+        }
+        match self.carrier {
+            Carrier::Wifi => self.platform.nearby(true),
+            // Still waiting for permission: the search starts when that is given.
+            Carrier::Bluetooth if self.pending.is_none() => {
+                if let Some(radio) = self.platform.bluetooth() {
+                    self.note = radio.start_scan().err();
+                }
+            }
+            Carrier::Bluetooth => {}
+        }
+    }
+
+    /// Ask once for a pause each time the run is found going.
+    fn pause_if_playing(&mut self) {
+        if self.phase() != Some(Phase::Playing) {
+            self.pause_sent = false;
+        } else if !self.pause_sent {
+            self.pause();
+            self.pause_sent = true;
+        }
+    }
+
+    /// Keep a session alive while there is no window. False when there is nothing left to keep ticking.
+    pub fn background_tick(&mut self, dt: f32) -> bool {
+        if self.run.is_none() || self.practice {
+            return false;
+        }
+        self.away += dt;
+        if self.away >= AWAY_LIMIT {
+            self.leave();
+            return false;
+        }
+        // The countdown may end, or the partner may resume, while nobody is looking.
+        self.pause_if_playing();
+        if let Some(r) = &mut self.run {
+            r.update(dt, PlayerInput::default());
+            r.drain_events();
+        }
+        self.pause_if_playing();
+        self.poll_host(dt);
+        true
+    }
+
+    /// The radio answers late: an advert that never started, or stopped, must not leave the host waiting for ever.
+    fn poll_host(&mut self, dt: f32) {
+        self.host_check -= dt;
+        let hosting = self.carrier == Carrier::Bluetooth
+            && !self.practice
+            && self.run.as_ref().is_some_and(|r| r.view().me == 0);
+        if !hosting || self.host_check > 0.0 {
+            return;
+        }
+        self.host_check = HOST_CHECK;
+        match self.platform.bluetooth().and_then(|r| r.host_error()) {
+            Some(e) => (self.note, self.host_trouble) = (Some(e), true),
+            None if std::mem::take(&mut self.host_trouble) => self.note = None,
+            None => {}
+        }
+    }
+
+    pub fn has_session(&self) -> bool {
+        self.run.is_some()
+    }
+
+    fn sound(&mut self, sfx: Sfx) {
+        self.audio.play(sfx, 0.7, 0.0, 1.0);
+    }
+
+    fn vibrate(&mut self, p: Pulse) {
+        if self.save.settings.vibration {
+            let (ms, a) = p.shape();
+            self.platform.vibrate(ms, a);
+        }
+    }
+
+    fn radio_state(&mut self) -> RadioState {
+        self.platform
+            .bluetooth()
+            .map(|b| b.state())
+            .unwrap_or(RadioState::Unsupported)
+    }
+
+    /// Bluetooth permissions are asked for here and nowhere else.
+    fn want_bluetooth(&mut self, then: Pending) -> bool {
+        let state = self.radio_state();
+        self.note = bt::explain(state).map(str::to_string);
+        if state == RadioState::Ready {
+            return true;
+        }
+        self.pending = Some(then);
+        if let Some(radio) = self.platform.bluetooth() {
+            match state {
+                RadioState::NeedsPermission => radio.request_permission(),
+                RadioState::Off => radio.request_enable(),
+                // Refused before: only the system settings can undo that.
+                RadioState::Denied => radio.open_settings(),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn host(&mut self) {
+        let guest = self.save.guest();
+        let config = self.config(2);
+        match self.carrier {
+            Carrier::Wifi => {
+                self.platform.nearby(true);
+                match net_glue::host_wifi(guest, config) {
+                    Ok(r) => self.run = Some(r),
+                    Err(e) => {
+                        log::warn!("host: {e}");
+                        self.note = Some("Couldn't open a room. Check that Wi-Fi is on.".into());
+                        self.screen = Screen::Nearby;
+                    }
+                }
+            }
+            Carrier::Bluetooth => {
+                if !self.want_bluetooth(Pending::Host) {
+                    self.screen = Screen::Nearby;
+                    return;
+                }
+                let room = config.seed as u16 ^ (config.seed >> 16) as u16;
+                let Some(radio) = self.platform.bluetooth() else {
+                    return;
+                };
+                match radio.start_host(&guest, room) {
+                    Ok(l) => self.run = Some(net_glue::host_link(guest, config, l)),
+                    Err(e) => {
+                        self.note = Some(e);
+                        self.screen = Screen::Nearby;
+                    }
+                }
+            }
+        }
+        self.practice = false;
+    }
+
+    fn search(&mut self) {
+        self.stop_search();
+        self.screen = Screen::Join;
+        self.searching = 0.0;
+        self.note = None;
+        match self.carrier {
+            Carrier::Wifi => {
+                self.platform.nearby(true);
+                match WifiBrowser::new() {
+                    Ok(b) => self.browser = Some(b),
+                    Err(e) => {
+                        log::warn!("search: {e}");
+                        self.note =
+                            Some("Couldn't search the network. Check that Wi-Fi is on.".into());
+                    }
+                }
+            }
+            Carrier::Bluetooth => {
+                if !self.want_bluetooth(Pending::Search) {
+                    return;
+                }
+                if let Some(radio) = self.platform.bluetooth() {
+                    self.note = radio.start_scan().err();
+                }
+            }
+        }
+    }
+
+    fn stop_search(&mut self) {
+        self.browser = None;
+        self.rooms.clear();
+        self.other_version = false;
+        if let Some(radio) = self.platform.bluetooth() {
+            radio.stop_scan();
+        }
+    }
+
+    fn join(&mut self, room: Room) {
+        let guest = self.save.guest();
+        (self.room_max, self.carrier) = (room.max_players, room.carrier);
+        let run = match room.carrier {
+            Carrier::Wifi => net_glue::join_wifi(guest, &room),
+            Carrier::Bluetooth => {
+                let Some(radio) = self.platform.bluetooth() else {
+                    return;
+                };
+                let connect = radio.connector(&room.id);
+                radio.stop_scan();
+                net_glue::join_link(guest, connect)
+            }
+        };
+        self.browser = None;
+        self.practice = false;
+        self.run = Some(run);
+    }
+
+    fn leave(&mut self) {
+        if let Some(mut r) = self.run.take() {
+            r.leave();
+        }
+        // The Try-out has no radio to put down, and may not touch one.
+        if !self.opts.tryout {
+            if let Some(radio) = self.platform.bluetooth() {
+                radio.stop_host();
+            }
+            self.platform.nearby(false);
+            self.stop_search();
+        }
+        self.screen = Screen::Title;
+        (self.settings_over, self.choosing) = (false, false);
+        self.captions.clear();
+        self.arrived.clear();
+        self.connecting_since = None;
+        self.ended = None;
+        self.note = None;
+        self.pending = None;
+        self.host_trouble = false;
+        self.away = 0.0;
+        self.control.clear();
+        self.touches.clear();
+    }
+
+    /// The open room's place, or the one chosen for the next run.
+    fn place_for_next(&self) -> Place {
+        self.run
+            .as_ref()
+            .map_or_else(|| self.chosen(), |r| r.view().config.place)
+    }
+
+    /// Note who has come in. Those found there on walking in are not news.
+    fn note_arrivals(&mut self) {
+        let Some(view) = self.run.as_ref().map(|r| r.view()) else {
+            return;
+        };
+        if !matches!(view.phase, Phase::Lobby | Phase::Results) {
+            return;
+        }
+        let at = if self.arrived.is_empty() {
+            f64::NEG_INFINITY
+        } else {
+            self.time
+        };
+        self.arrived
+            .retain(|(n, _)| view.seats.iter().any(|s| s.guest.name == *n));
+        for s in &view.seats {
+            if !self.arrived.iter().any(|(n, _)| *n == s.guest.name) {
+                self.arrived.push((s.guest.name.clone(), at));
+            }
+        }
+    }
+
+    /// The seat still being asked about: not if it has changed hands or the screen has moved on.
+    fn asking(&self) -> Option<u8> {
+        let (i, name, _) = self.removing.as_ref()?;
+        let view = self.run.as_ref()?.view();
+        let there = matches!(view.phase, Phase::Lobby | Phase::Results)
+            && view
+                .seats
+                .get(*i as usize)
+                .is_some_and(|s| !s.gone && s.guest.name == *name);
+        there.then_some(*i)
+    }
+
+    fn step_back(&mut self) {
+        if self.removing.take().is_some() {
+        } else if self.settings_over || self.choosing {
+            (self.settings_over, self.choosing) = (false, false);
+        } else if matches!(self.phase(), Some(Phase::Lobby | Phase::Connecting)) {
+            let nearby = !self.practice;
+            self.leave();
+            if nearby {
+                self.screen = Screen::Nearby;
+            }
+        } else if self.run.is_some() {
+            self.leave();
+        } else {
+            match self.screen {
+                Screen::Where if self.to_host => self.screen = Screen::Nearby,
+                Screen::Practice => (self.screen, self.to_host) = (Screen::Where, false),
+                Screen::Licences => self.screen = Screen::Credits,
+                _ => self.leave(),
+            }
+        }
+    }
+
+    /// A place has been picked: for the open room, to host in, or to practise in.
+    fn choose(&mut self, place: Place) {
+        if where_to::shut(&self.save, place).is_some() {
+            return;
+        }
+        self.save.last_place = place.index() as u8;
+        self.store();
+        self.idle = idle_view(&self.save, self.chosen());
+        if std::mem::take(&mut self.choosing) {
+            let scenario = self
+                .opts
+                .scenario
+                .unwrap_or_else(|| self.save.scenario(place));
+            if let Some(r) = &mut self.run {
+                let config = RunConfig {
+                    place,
+                    scenario,
+                    ..r.view().config
+                };
+                r.set_config(config);
+            }
+        } else if self.to_host {
+            self.screen = Screen::Nearby;
+            self.host();
+        } else {
+            self.screen = Screen::Practice;
+        }
+    }
+
+    pub fn perform(&mut self, cmd: Cmd) {
+        if self.opts.tryout && !tryout::has(&cmd) {
+            return;
+        }
+        match cmd {
+            Cmd::Nearby => {
+                self.screen = Screen::Nearby;
+                self.note = None;
+            }
+            Cmd::Practice => {
+                (self.screen, self.to_host) = (Screen::Where, false);
+            }
+            Cmd::HostWhere => {
+                (self.screen, self.to_host) = (Screen::Where, true);
+                self.note = None;
+            }
+            Cmd::WhereTo => self.choosing = true,
+            Cmd::ChoosePlace(place) => self.choose(place),
+            Cmd::Licences => {
+                self.licences = Scroll::default();
+                self.screen = Screen::Licences;
+            }
+            Cmd::Settings => {
+                self.settings_scroll = Scroll::default();
+                if self.run.is_some() {
+                    self.settings_over = true;
+                } else {
+                    self.screen = Screen::Settings;
+                }
+            }
+            Cmd::AskRemove(seat) => {
+                self.removing = self.run.as_ref().and_then(|r| {
+                    let s = r.view().seats.get(seat as usize)?;
+                    Some((seat, s.guest.name.clone(), self.time))
+                });
+            }
+            Cmd::Keep => self.removing = None,
+            Cmd::Rooms => {
+                self.leave();
+                self.search();
+            }
+            Cmd::Remove(seat) => {
+                // A double tap on a card must not answer the question it has only just raised.
+                let asked = self.removing.as_ref().map_or(self.time, |r| r.2);
+                if self.time - asked < ASK_PAUSE {
+                    return;
+                }
+                // Only the seat that was asked about, and only while it is still theirs.
+                if self.asking() == Some(seat) {
+                    if let Some(r) = &mut self.run {
+                        r.remove(seat);
+                    }
+                }
+                self.removing = None;
+            }
+            Cmd::Back => {
+                self.step_back();
+                self.store();
+            }
+            Cmd::Host => self.host(),
+            Cmd::Search | Cmd::Retry => self.search(),
+            Cmd::ChangeConnection => {
+                self.stop_search();
+                self.pending = None;
+                self.note = None;
+                self.screen = Screen::Nearby;
+            }
+            Cmd::Carrier(c) => {
+                self.carrier = c;
+                self.note = None;
+                self.pending = None;
+            }
+            Cmd::Join(room) => self.join(room),
+            Cmd::Reroll => {
+                let seed = self.time.to_bits() ^ self.config(1).seed;
+                let g = random_guest(seed);
+                self.save.name = g.name;
+                self.save.crest = g.crest;
+                self.idle = idle_view(&self.save, self.chosen());
+                self.store();
+            }
+            Cmd::Ready(v) => {
+                self.sound(Sfx::UiReady);
+                if let Some(r) = &mut self.run {
+                    r.set_ready(v);
+                }
+            }
+            Cmd::StartPractice => {
+                let mut run = net_glue::practice(self.save.guest(), self.config(1));
+                run.start_now();
+                self.run = Some(run);
+                self.practice = true;
+                self.ended = None;
+                self.lanterns_sounded = 0;
+                self.hud = HudState::new();
+                self.captions.clear();
+                self.screen = Screen::Practice;
+            }
+            Cmd::Resume => self.resume(),
+            Cmd::Credits => {
+                self.credits = Default::default();
+                self.screen = Screen::Credits;
+            }
+            Cmd::Mode(endless) => {
+                let place = self.place_for_next();
+                self.save.endless = endless && self.save.endless_open(place);
+                self.store();
+                // A room that is already open is told; a test scene from the command line stays.
+                let scenario = self
+                    .opts
+                    .scenario
+                    .unwrap_or_else(|| self.save.scenario(place));
+                if let Some(r) = &mut self.run {
+                    let config = RunConfig {
+                        scenario,
+                        ..r.view().config
+                    };
+                    r.set_config(config);
+                }
+            }
+            Cmd::PlayAgain => {
+                self.ended = None;
+                self.lanterns_sounded = 0;
+                self.hud = HudState::new();
+                self.control.clear();
+                if let Some(r) = &mut self.run {
+                    r.play_again();
+                }
+            }
+            Cmd::Leave => self.leave(),
+            Cmd::Changed => {
+                apply_volumes(&self.audio, &self.save.settings);
+                // A slider changes every frame of a drag: written once, when the finger lifts.
+                self.unsaved = true;
+                self.store_when_let_go();
+            }
+        }
+    }
+
+    fn store_when_let_go(&mut self) {
+        if self.unsaved && self.ui_input.pointers.iter().all(|p| p.released) {
+            self.unsaved = false;
+            self.store();
+        }
+    }
+
+    fn poll_nearby(&mut self, dt: f32) {
+        if let Some(p) = self.pending {
+            if self.radio_state() == RadioState::Ready {
+                self.pending = None;
+                self.note = None;
+                match p {
+                    Pending::Host => self.host(),
+                    Pending::Search => self.search(),
+                }
+            } else if let Some(line) = bt::explain(self.radio_state()) {
+                self.note = Some(line.to_string());
+            }
+        }
+        self.poll_host(dt);
+        if self.screen == Screen::Join && self.run.is_none() {
+            self.searching += dt;
+            if let Some(b) = &mut self.browser {
+                self.rooms = b.poll();
+                self.other_version = b.another_version_is_near();
+            } else if self.carrier == Carrier::Bluetooth && self.pending.is_none() {
+                if let Some(radio) = self.platform.bluetooth() {
+                    self.rooms = radio.rooms();
+                    if let Some(e) = radio.scan_error() {
+                        self.note = Some(e);
+                    }
+                }
+            }
+            if self.opts.join_first {
+                if let Some(room) = self.rooms.first().cloned() {
+                    self.join(room);
+                }
+            }
+        }
+    }
+
+    fn name_of(&self, seat: u8) -> String {
+        self.run
+            .as_ref()
+            .and_then(|r| r.view().seats.get(seat as usize))
+            .map_or_else(|| "Your partner".into(), |s| s.guest.name.clone())
+    }
+
+    /// Names are only needed once "your partner" could be more than one.
+    fn name_in_a_crowd(&self, seat: u8) -> Option<String> {
+        let many = self.run.as_ref().is_some_and(|r| r.view().seats.len() > 2);
+        many.then(|| self.name_of(seat))
+    }
+
+    /// `before` is your own balance ahead of this step.
+    fn events(&mut self, events: &[Event], me: u8, before: Option<u8>) {
+        for e in events {
+            match *e {
+                Event::Cut { player, .. } if player == me => self.vibrate(Pulse::Cut),
+                Event::Land { player } if player == me => self.vibrate(Pulse::Land),
+                Event::Bat { player, .. } if player == me => self.vibrate(Pulse::Land),
+                Event::Hurt { player, .. } => {
+                    self.hud.hurt[(player as usize).min(3)] = 0.0;
+                    if player == me {
+                        self.vibrate(Pulse::Hit);
+                    }
+                }
+                Event::Down { player } => {
+                    if player == me {
+                        self.vibrate(Pulse::Down);
+                    } else {
+                        let line = match self.name_in_a_crowd(player) {
+                            Some(n) => format!("{n} is down!"),
+                            None => "Your partner is down!".into(),
+                        };
+                        self.hud.banner = Some((line, 0.0));
+                        self.hud.ping[(player as usize).min(3)] = 0.0;
+                    }
+                }
+                Event::Ping { player } if player != me => {
+                    self.hud.ping[(player as usize).min(3)] = 0.0
+                }
+                Event::PlayerLeft { player } if player != me => {
+                    let name = self.name_of(player);
+                    self.hud.banner = Some((format!("{name} has left"), 0.0));
+                }
+                Event::Rescued { fallen, .. } => {
+                    self.vibrate(Pulse::Rescued);
+                    self.hud.banner = Some((
+                        if fallen == me {
+                            "Back on your feet"
+                        } else {
+                            "Rescued!"
+                        }
+                        .into(),
+                        0.0,
+                    ));
+                }
+                Event::Snag { player, .. } if player == me => self.hud.snag(),
+                Event::Act { act } if act > 0 => {
+                    // Balance can reach a guest a moment before the event does, so look back a little too.
+                    let mine = self
+                        .run
+                        .as_ref()
+                        .and_then(|r| r.view().world.players.get(me as usize));
+                    let steadied = mine.is_some_and(|s| {
+                        !matches!(s.stance, Stance::Down { .. })
+                            && (before.is_some_and(|b| s.balance > b) || self.hud.short < 0.5)
+                    });
+                    self.hud.act = Some((act, steadied, 0.0));
+                }
+                Event::OfferDone { .. } => {
+                    self.hud.banner = Some(("Everybody across: +40".into(), 0.0))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Step the run (if any) and the stage.
+    fn advance(&mut self, dt: f32) {
+        let mut events = Vec::new();
+        let own = |run: &dyn Run| {
+            let view = run.view();
+            view.world.players.get(view.me as usize).map(|s| s.balance)
+        };
+        let balance_before = self.run.as_deref().and_then(own);
+        if balance_before.is_some_and(|b| b < tune::BALANCE) {
+            self.hud.short = 0.0;
+        }
+        if let Some(run) = &mut self.run {
+            let camera = self.stage.scene().camera;
+            let forward = ground_forward(camera.eye, camera.target);
+            let me = run.view().me;
+            if let Some(s) = run.view().world.players.get(me as usize) {
+                self.control.observe(s.yaw, forward);
+            }
+            let input = if self.opts.bot {
+                self.bot.input(run.view(), dt)
+            } else {
+                let thumb = self.touches.stick().map(|s| s.value).unwrap_or_else(|| {
+                    let k = |b: bool| b as u8 as f32;
+                    Vec2::new(
+                        k(self.keys[3]) - k(self.keys[2]),
+                        k(self.keys[1]) - k(self.keys[0]),
+                    )
+                    .normalize_or_zero()
+                });
+                self.control.input(thumb, forward)
+            };
+            run.update(self.real_dt, input);
+            events = run.drain_events();
+            self.told_to_wait = run.waits_for_a_break().unwrap_or(self.told_to_wait);
+            if self.opts.bot {
+                match run.view().phase {
+                    Phase::Lobby
+                        if !run
+                            .view()
+                            .seats
+                            .get(run.view().me as usize)
+                            .is_some_and(|s| s.ready) =>
+                    {
+                        run.set_ready(true)
+                    }
+                    Phase::Results if self.ended.is_some_and(|e| self.time - e.at > 4.0) => {
+                        run.play_again();
+                        self.ended = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let opts = StageOptions {
+            tryout: self.opts.tryout,
+            second_palette: self.save.settings.blue_orange,
+            gesture_active: self.touches.gesturing(),
+            reduced_motion: self.save.settings.reduced_motion,
+            reduced_shake: self.save.settings.reduced_shake,
+            menu: self.run.as_ref().is_none_or(|r| {
+                matches!(
+                    r.view().phase,
+                    Phase::Lobby | Phase::Connecting | Phase::Closed(_)
+                )
+            }),
+        };
+        let place = self.place();
+        self.audio.set_place(sound_place(place));
+        if place != self.stage_place && !self.stages_come {
+            let stage = Stage::new(&crate::render_glue::library(place).0);
+            self.take_stage(place, stage);
+        }
+        let (view, me) = match &self.run {
+            Some(r) => (r.view(), r.view().me),
+            None => (&self.idle, 0),
+        };
+        // A stopped run holds its last picture.
+        let frozen = matches!(view.phase, Phase::Paused { .. } | Phase::Waiting { .. });
+        // Until the new place is there the old one holds its last picture, behind the menu.
+        let shown = place == self.stage_place;
+        let mut felt = None;
+        if shown {
+            self.stage
+                .frame(view, &events, if frozen { 0.0 } else { dt }, &opts);
+            for s in self.stage.sounds() {
+                if s.warns {
+                    self.audio.warn(s.sfx, s.gain, s.pan, s.pitch, s.due);
+                } else {
+                    self.audio.play(s.sfx, s.gain, s.pan, s.pitch);
+                }
+            }
+            // The stage knows which of them are to be felt: whose, into what, and not one after the other.
+            felt = match self.stage.rumble() {
+                Some(Rumble::Bump) => Some(Pulse::Bump),
+                Some(Rumble::Shoulder) => Some(Pulse::Shoulder),
+                _ => None,
+            };
+        }
+        self.captions.tick(dt);
+        if shown && self.save.settings.captions && view.phase == Phase::Playing {
+            let sounds: Vec<Sfx> = self.stage.sounds().iter().map(|s| s.sfx).collect();
+            self.captions.hear(view, &events, &sounds);
+        } else {
+            self.captions.clear();
+        }
+        if shown {
+            self.tips.follow(view, dt);
+        }
+        // Before those of cuts and hurts, which are stronger and take its place.
+        if let Some(pulse) = felt {
+            self.vibrate(pulse);
+        }
+        self.mood_and_records();
+        self.light_lanterns();
+        self.events(&events, me, balance_before);
+    }
+
+    fn mood_and_records(&mut self) {
+        let Some(run) = &self.run else {
+            self.audio.set_mood(Mood::Menu);
+            return;
+        };
+        let view = run.view();
+        let mood = match view.phase {
+            Phase::Playing => {
+                // Alone, the last balance pip is the edge that a fallen partner is for two.
+                match (self.stage.mood(), view.world.players.as_slice()) {
+                    (Mood::Run { pressure }, [only]) if only.balance <= 1 => {
+                        Mood::Peril { pressure }
+                    }
+                    (mood, _) => mood,
+                }
+            }
+            Phase::Results => Mood::Results,
+            Phase::Lobby | Phase::Connecting | Phase::Closed(_) => Mood::Menu,
+            _ => Mood::Silent,
+        };
+        self.audio.set_mood(mood);
+        match view.phase {
+            Phase::Results if self.ended.is_none() => {
+                let score = view.world.score;
+                let total = score.total(view.config.passages);
+                self.ended = Some(Ended {
+                    at: self.time,
+                    best: if view.config.scenario == Scenario::Tryout {
+                        self.save.tryout_best()
+                    } else {
+                        self.save.best(view.config.place)
+                    },
+                    lanterns: bits(&self.save),
+                });
+                self.lanterns_sounded = 0;
+                // Attract runs and stress scenes are not records.
+                match view.config.scenario {
+                    _ if self.opts.bot => {}
+                    Scenario::Run => {
+                        self.save.record(view.config.place, score.seconds(), total);
+                        self.store();
+                    }
+                    Scenario::Tryout => {
+                        self.save.record_tryout(score.seconds(), total);
+                        self.store();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        // A guest can reach the results a moment before the snapshot that says how the night ended, so a
+        // night is looked at for as long as its results are up. Lanterns are only ever added.
+        if view.phase == Phase::Results && view.config.scenario == Scenario::Night && !self.opts.bot
+        {
+            let bits = lanterns(&view.world, &view.config);
+            let total = view.world.score.total(view.config.passages);
+            let mut next = self.save.clone();
+            next.record_night(place_key(view.config.place), bits, total);
+            if next != self.save {
+                self.save = next;
+                self.store();
+            }
+        }
+        if matches!(view.phase, Phase::Countdown(_)) {
+            self.ended = None;
+        }
+    }
+
+    /// One sound as each earned lantern catches, each higher than the last.
+    fn light_lanterns(&mut self) {
+        let (Some(run), Some(ended)) = (&self.run, self.ended) else {
+            return;
+        };
+        let view = run.view();
+        if view.phase != Phase::Results {
+            return;
+        }
+        let bits = lanterns(&view.world, &view.config);
+        let since = (self.time - ended.at) as f32;
+        while self.lanterns_sounded < 3 && since >= night::lantern_at(self.lanterns_sounded) {
+            let i = self.lanterns_sounded;
+            if bits & (1 << i) != 0 {
+                let earned_before = (bits & ((1 << i) - 1)).count_ones();
+                self.audio
+                    .play(Sfx::LanternLit, 0.9, 0.0, 1.0 + 0.12 * earned_before as f32);
+            }
+            self.lanterns_sounded += 1;
+        }
+    }
+
+    /// One frame of everything. The returned output holds the UI; [`Stage::scene`] holds the world.
+    pub fn frame(&mut self, f: &FrameIn) -> (egui::FullOutput, f32) {
+        // Animation takes capped steps; the session gets the real gap, or it could not tell a dropout from a slow frame.
+        let dt = f.dt.clamp(0.0, 0.1);
+        self.real_dt = f.dt.max(0.0);
+        self.time += dt as f64;
+        self.ppp = ui_ppp(f.size_px, f.native_ppp);
+        self.mm_per_px = f.mm_per_px;
+        self.pt_per_mm = 1.0 / (f.mm_per_px * self.ppp);
+        let screen = Rect::from_min_size(
+            Pos2::ZERO,
+            vec2(f.size_px.0 as f32, f.size_px.1 as f32) / self.ppp,
+        );
+        let i = f.insets;
+        self.safe = Rect::from_min_max(
+            pos2(i.left, i.top),
+            pos2(screen.right() - i.right, screen.bottom() - i.bottom),
+        );
+        let layout = Layout {
+            width_mm: f.size_px.0 as f32 * f.mm_per_px,
+            swap_hands: self.save.settings.swap_hands,
+            stick_radius_mm: self.save.settings.stick_mm,
+        };
+        self.touches.layout = layout;
+
+        ui::set_text_scale(TEXT_SCALES[self.save.settings.text_size as usize % 3]);
+        self.poll_nearby(dt);
+        self.advance(dt);
+        if self.phase() != Some(Phase::Lobby) {
+            self.choosing = false;
+        }
+        if !self.playing() {
+            self.touches.clear();
+        }
+        self.hud.follow(&self.touches, dt);
+
+        let awake = matches!(
+            self.phase(),
+            Some(Phase::Playing | Phase::Countdown(_) | Phase::Resuming(_) | Phase::Waiting { .. })
+        );
+        if awake != self.awake {
+            self.awake = awake;
+            self.platform.keep_screen_on(awake);
+        }
+
+        let mut raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(self.time),
+            predicted_dt: dt.max(1.0 / 120.0),
+            ..Default::default()
+        };
+        raw.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.ppp);
+
+        let key = match (&self.run, self.settings_over) {
+            (_, true) => "settings".to_string(),
+            _ if self.choosing => "choosing".to_string(),
+            // The results arrive after a hold: fingers resting through it must not press them.
+            (Some(r), _) if r.view().phase == Phase::Results => {
+                let wait = night::hold(r.view().world.over.as_ref());
+                let shown = self
+                    .ended
+                    .is_some_and(|e| (self.time - e.at) as f32 >= wait);
+                format!("results {shown}")
+            }
+            (Some(r), _) => format!("{:?}", std::mem::discriminant(&r.view().phase)),
+            (None, _) => format!("{:?}", self.screen),
+        };
+        if key != self.screen_key {
+            self.screen_key = key;
+            self.screen_since = self.time;
+            self.ui_input.spend_all();
+        }
+        let enter = ((self.time - self.screen_since) as f32 / 0.28).min(1.0);
+
+        let (chosen_place, shown_place) = (self.chosen(), self.place());
+        let ctx = self.egui.clone();
+        let mut cmds = Vec::new();
+        let mut clicked = false;
+        let mut wants_pause = false;
+        ctx.begin_pass(raw);
+        self.ui_input.hits.clear();
+        {
+            if self.phase() != Some(Phase::Connecting) {
+                self.connecting_since = None;
+            } else if self.connecting_since.is_none() {
+                self.connecting_since = Some(self.time);
+            }
+            let waited = self.time - self.connecting_since.unwrap_or(self.time);
+            self.note_arrivals();
+            let joined = self
+                .arrived
+                .iter()
+                .filter(|(_, at)| self.time - at < JOINED_SECS)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(n, _)| n.clone());
+            let asking = self.asking();
+            let mut ui = Ui {
+                p: ctx.layer_painter(egui::LayerId::background()),
+                input: &mut self.ui_input,
+                screen,
+                safe: self.safe,
+                time: self.time,
+                dt,
+                enter,
+                clicked: false,
+                clip: None,
+            };
+            if asking.is_none() {
+                self.removing = None;
+            }
+            let version = if self.opts.tryout {
+                concat!("Severending Try-out ", env!("CARGO_PKG_VERSION"))
+            } else {
+                concat!("Severending ", env!("CARGO_PKG_VERSION"))
+            };
+            let vibrator = self.platform.has_vibrator();
+            if self.settings_over {
+                cmds = menus::settings(
+                    &mut ui,
+                    &mut self.save,
+                    &mut self.settings_scroll,
+                    version,
+                    vibrator,
+                    self.opts.tryout,
+                );
+            } else if self.choosing {
+                cmds = where_to::where_to(&mut ui, &self.save, &self.stills, shown_place);
+            } else if let Some(run) = &self.run {
+                let view = run.view();
+                let camera = self.stage.scene().camera;
+                let hud_in = HudIn {
+                    view,
+                    camera,
+                    touches: &self.touches,
+                    state: &self.hud,
+                    pt_per_mm: self.pt_per_mm,
+                    carrier: self.carrier,
+                    practice: self.practice,
+                    captions: &self.captions,
+                    tips: &self.tips,
+                };
+                match view.phase {
+                    phase if on(phase) && self.no_place == Some(view.config.place) => {
+                        cmds = menus::no_place(&mut ui, view.config.place)
+                    }
+                    Phase::Connecting => {
+                        let been_in = !self.arrived.is_empty();
+                        cmds = menus::connecting(
+                            &mut ui,
+                            self.carrier,
+                            waited,
+                            been_in,
+                            self.told_to_wait,
+                        );
+                    }
+                    Phase::Lobby => {
+                        cmds = room::lobby(
+                            &mut ui,
+                            &room::RoomIn {
+                                view,
+                                carrier: self.carrier,
+                                note: self.note.as_deref(),
+                                endless_open: self.save.endless_open(view.config.place),
+                                can_remove: view.me == 0 && run.can_remove(),
+                                asking,
+                                joined: joined.as_deref(),
+                            },
+                        )
+                    }
+                    Phase::Countdown(left) => {
+                        let night = view.config.scenario == Scenario::Night;
+                        menus::countdown(&mut ui, left, false, night, view.config.place)
+                    }
+                    Phase::Resuming(left) => {
+                        hud(&mut ui, &hud_in);
+                        menus::countdown(&mut ui, left, true, false, view.config.place);
+                    }
+                    Phase::Playing if view.config.place != self.stage_place => {
+                        menus::getting_ready(&mut ui, view.config.place)
+                    }
+                    Phase::Playing => wants_pause = hud(&mut ui, &hud_in),
+                    Phase::Paused { by } => {
+                        let who = (by != view.me).then(|| {
+                            if view.seats.len() > 2 {
+                                view.seats.get(by as usize).map_or_else(
+                                    || "Your partner".to_string(),
+                                    |s| s.guest.name.clone(),
+                                )
+                            } else {
+                                "Your partner".to_string()
+                            }
+                        });
+                        cmds = menus::pause(&mut ui, who, self.save.settings.swap_hands)
+                    }
+                    Phase::Waiting { left, .. } => cmds = menus::waiting(&mut ui, view, left),
+                    Phase::Results => {
+                        let ended = self.ended.unwrap_or(Ended {
+                            at: self.time,
+                            lanterns: bits(&self.save),
+                            ..Ended::default()
+                        });
+                        let o = menus::Outcome {
+                            view,
+                            previous: ended.best,
+                            opened: opened(ended.lanterns, &self.save),
+                            since: (self.time - ended.at) as f32,
+                            can_remove: view.me == 0 && run.can_remove(),
+                            asking,
+                        };
+                        cmds = menus::results(&mut ui, &o);
+                    }
+                    Phase::Interrupted => cmds = menus::interrupted(&mut ui, view),
+                    Phase::Closed(why) => cmds = menus::closed(&mut ui, why, self.room_max),
+                }
+            } else {
+                cmds = match self.screen {
+                    Screen::Title if self.opts.tryout => {
+                        tryout::first_screen(&mut ui, self.save.tryout_best(), version)
+                    }
+                    Screen::Title => {
+                        menus::title_screen(&mut ui, &self.save, chosen_place, version)
+                    }
+                    Screen::Where => {
+                        where_to::where_to(&mut ui, &self.save, &self.stills, chosen_place)
+                    }
+                    Screen::Licences => credits::licences(&mut ui, &mut self.licences),
+                    Screen::Nearby => menus::nearby(&mut ui, self.carrier, self.note.as_deref()),
+                    Screen::Join => menus::join(
+                        &mut ui,
+                        self.carrier,
+                        &self.rooms,
+                        self.other_version,
+                        self.searching,
+                        self.note.as_deref(),
+                    ),
+                    Screen::Practice => {
+                        menus::practice(&mut ui, &mut self.save, chosen_place, self.opts.scenario)
+                    }
+                    Screen::Credits => credits::credits(&mut ui, &mut self.credits),
+                    Screen::Settings => menus::settings(
+                        &mut ui,
+                        &mut self.save,
+                        &mut self.settings_scroll,
+                        version,
+                        vibrator,
+                        self.opts.tryout,
+                    ),
+                };
+            }
+            clicked |= ui.clicked;
+            if (self.save.settings.show_fps || self.opts.fps) && !self.fps_line.is_empty() {
+                let at = pos2(self.safe.left() + 8.0, self.safe.bottom() - 6.0);
+                ui::text(
+                    &ui.p,
+                    at,
+                    egui::Align2::LEFT_BOTTOM,
+                    &self.fps_line,
+                    ui::bold(12.0),
+                    ui::Palette::CREAM,
+                );
+            }
+        }
+        let out = ctx.end_pass();
+        self.ui_input.end_frame();
+        self.store_when_let_go();
+        if wants_pause {
+            self.pause();
+        }
+        if clicked {
+            self.sound(Sfx::UiTap);
+            self.vibrate(Pulse::Tap);
+        }
+        for c in cmds {
+            self.perform(c);
+        }
+        (out, self.ppp)
+    }
+
+    pub fn graphics(&self) -> Graphics {
+        self.save.settings.graphics
+    }
+
+    /// Where the game is now: the run's place, or the one behind the menus.
+    pub fn place(&self) -> Place {
+        self.run
+            .as_ref()
+            .map_or(&self.idle, |r| r.view())
+            .config
+            .place
+    }
+
+    /// The place that is drawn. It lags behind [`Game::place`] while that is being loaded.
+    pub fn stage_place(&self) -> Place {
+        self.stage_place
+    }
+
+    /// A place that has been loaded.
+    pub fn take_stage(&mut self, place: Place, stage: Stage) {
+        (self.stage_place, self.stage) = (place, stage);
+    }
+
+    /// Whether the place has to be there this instant: a run is on, and nobody else is in it who would take this phone for lost. With others
+    /// the run goes on behind [`menus::getting_ready`] for the moment it still takes.
+    pub fn is_under_way(&self) -> bool {
+        self.practice && self.phase().is_some_and(on)
+    }
+
+    pub fn scene(&self) -> &Scene {
+        self.stage.scene()
+    }
+
+    pub fn safe(&self) -> Rect {
+        self.safe
+    }
+
+    /// The colours of what is drawn flat on the floor, for the tests.
+    #[cfg(test)]
+    pub fn scene_decals(&self) -> Vec<[f32; 4]> {
+        self.stage.scene().decals.iter().map(|d| d.color).collect()
+    }
+
+    pub fn caption_pills(&self) -> Vec<Rect> {
+        self.captions.drawn.borrow().clone()
+    }
+
+    pub fn tip_plate(&self) -> Option<Rect> {
+        self.tips.drawn.get()
+    }
+
+    /// The buttons of the last frame, for the layout tests.
+    pub fn hits(&self) -> &[Rect] {
+        &self.ui_input.hits
+    }
+}
+
+/// Whether samurai are out there, moving or stopped for a moment.
+fn on(phase: Phase) -> bool {
+    use Phase::*;
+    matches!(
+        phase,
+        Playing | Paused { .. } | Waiting { .. } | Resuming(_)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::PLACE;
+    use sev_sim::End;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const SIZE: (u32, u32) = (2400, 1080);
+
+    fn game(data_dir: Option<PathBuf>) -> Game {
+        let opts = Options {
+            seed: Some(5),
+            ..Options::default()
+        };
+        Game::new(
+            opts,
+            data_dir,
+            &Library::default(),
+            Box::new(crate::platform::Desktop),
+            Audio::silent(),
+        )
+    }
+
+    fn run(g: &mut Game, frames: u32) {
+        for _ in 0..frames {
+            g.frame(&FrameIn {
+                dt: 1.0 / 60.0,
+                size_px: SIZE,
+                native_ppp: 2.625,
+                mm_per_px: 0.06,
+                insets: Insets::default(),
+            });
+        }
+    }
+
+    /// Tap at a fraction of the screen.
+    fn tap(g: &mut Game, x: f32, y: f32) {
+        let at = (x * SIZE.0 as f32, y * SIZE.1 as f32);
+        g.touch(7, TouchPhase::Down, at, 0.0);
+        run(g, 1);
+        g.touch(7, TouchPhase::Up, at, 0.0);
+        run(g, 2);
+    }
+
+    #[test]
+    fn menus_answer_taps_and_back() {
+        let mut g = game(None);
+        run(&mut g, 30);
+        tap(&mut g, 0.5, 0.86);
+        assert_eq!(g.screen, Screen::Nearby);
+        g.back();
+        assert_eq!(g.screen, Screen::Title);
+        assert!(!g.quit);
+        g.back();
+        assert!(g.quit);
+    }
+
+    #[test]
+    fn a_practice_run_counts_down_pauses_and_leaves() {
+        let mut g = game(None);
+        g.perform(Cmd::StartPractice);
+        run(&mut g, 240);
+        assert_eq!(g.phase(), Some(Phase::Playing));
+        // Steer with the left thumb and draw a cut with the right.
+        g.touch(1, TouchPhase::Down, (300.0, 800.0), 0.0);
+        g.touch(1, TouchPhase::Move, (300.0, 600.0), 0.01);
+        g.touch(2, TouchPhase::Down, (1700.0, 700.0), 0.0);
+        g.touch(2, TouchPhase::Up, (2000.0, 700.0), 0.08);
+        let before = g.run.as_ref().unwrap().view().world.players[0].pos;
+        run(&mut g, 60);
+        let player = g.run.as_ref().unwrap().view().world.players[0].clone();
+        assert!(
+            player.pos.y < before.y - 1.0,
+            "up on the stick is north: {before} to {}",
+            player.pos
+        );
+        assert!(player.last_action_num > 0, "the swipe reached the run");
+        g.back();
+        run(&mut g, 2);
+        assert!(matches!(g.phase(), Some(Phase::Paused { .. })));
+        g.back();
+        run(&mut g, 300);
+        assert_eq!(g.phase(), Some(Phase::Playing));
+        g.background();
+        run(&mut g, 2);
+        assert!(
+            matches!(g.phase(), Some(Phase::Paused { .. })),
+            "backgrounding pauses"
+        );
+        g.perform(Cmd::Leave);
+        assert_eq!(g.screen, Screen::Title);
+        assert!(g.run.is_none());
+    }
+
+    /// A co-op session that does as it is told and no more.
+    #[derive(Default)]
+    struct Seen {
+        ticks: u32,
+        pauses: u32,
+        left: bool,
+        phase: Option<Phase>,
+        again: u32,
+        config: Option<RunConfig>,
+    }
+
+    struct Fake {
+        view: View,
+        seen: Rc<RefCell<Seen>>,
+    }
+
+    impl Run for Fake {
+        fn update(&mut self, _: f32, _: PlayerInput) {
+            let mut seen = self.seen.borrow_mut();
+            seen.ticks += 1;
+            if let Some(phase) = seen.phase {
+                self.view.phase = phase;
+            }
+        }
+        fn view(&self) -> &View {
+            &self.view
+        }
+        fn drain_events(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn set_ready(&mut self, _: bool) {}
+        fn start_now(&mut self) {}
+        fn pause(&mut self) {
+            self.seen.borrow_mut().pauses += 1;
+        }
+        fn resume(&mut self) {}
+        fn play_again(&mut self) {
+            self.seen.borrow_mut().again += 1;
+        }
+        fn set_config(&mut self, config: RunConfig) {
+            self.seen.borrow_mut().config = Some(config);
+            self.view.config = config;
+        }
+        fn leave(&mut self) {
+            self.seen.borrow_mut().left = true;
+        }
+    }
+
+    fn co_op(phase: Phase) -> (Game, Rc<RefCell<Seen>>) {
+        let mut g = game(None);
+        let seen = Rc::new(RefCell::new(Seen::default()));
+        let mut view = idle_view(&g.save, Place::Fair);
+        view.phase = phase;
+        g.run = Some(Box::new(Fake {
+            view,
+            seen: seen.clone(),
+        }));
+        (g, seen)
+    }
+
+    #[test]
+    fn a_run_that_starts_in_the_background_is_paused_at_once() {
+        let (mut g, seen) = co_op(Phase::Countdown(0.1));
+        g.background();
+        g.background();
+        assert!(g.background_tick(0.03));
+        assert_eq!(seen.borrow().pauses, 0);
+        // The countdown ends; the pause takes a moment to be answered.
+        seen.borrow_mut().phase = Some(Phase::Playing);
+        for _ in 0..5 {
+            g.background_tick(0.03);
+        }
+        assert_eq!(seen.borrow().pauses, 1, "asked once, in the same tick");
+        // Stopped, then the partner resumes.
+        for phase in [
+            Phase::Paused { by: 0 },
+            Phase::Resuming(1.0),
+            Phase::Playing,
+        ] {
+            seen.borrow_mut().phase = Some(phase);
+            g.background_tick(0.03);
+        }
+        assert_eq!(seen.borrow().pauses, 2);
+    }
+
+    /// Reading a place takes seconds on a phone, and after a second and a half without a word the others take us for lost.
+    #[test]
+    fn the_game_goes_on_while_the_next_place_is_read() {
+        let (mut g, seen) = co_op(Phase::Lobby);
+        g.stages_come = true;
+        run(&mut g, 5);
+        let config = RunConfig {
+            place: Place::Bath,
+            ..RunConfig::default()
+        };
+        g.run.as_mut().unwrap().set_config(config);
+        run(&mut g, 30);
+        assert_eq!((g.place(), g.stage_place()), (Place::Bath, Place::Fair));
+        assert_eq!(
+            seen.borrow().ticks,
+            35,
+            "the connection is served all along"
+        );
+        // Nor is it waited for when the run is on and somebody else is in it. Alone it is.
+        for phase in [
+            Phase::Countdown(1.0),
+            Phase::Playing,
+            Phase::Paused { by: 0 },
+            Phase::Results,
+            Phase::Interrupted,
+        ] {
+            seen.borrow_mut().phase = Some(phase);
+            for practice in [false, true] {
+                g.practice = practice;
+                run(&mut g, 1);
+                assert_eq!(g.is_under_way(), practice && on(phase), "{phase:?}");
+            }
+        }
+        g.practice = false;
+        g.take_stage(Place::Bath, Stage::new(&Library::default()));
+        run(&mut g, 2);
+        assert_eq!(g.stage_place(), Place::Bath);
+    }
+
+    #[test]
+    fn a_minute_in_the_background_leaves_the_session() {
+        let (mut g, seen) = co_op(Phase::Lobby);
+        g.background();
+        for _ in 0..59 {
+            assert!(g.background_tick(1.0));
+        }
+        g.foreground();
+        g.background();
+        for _ in 0..59 {
+            assert!(g.background_tick(1.0), "the minute starts afresh");
+        }
+        assert!(!seen.borrow().left);
+        assert!(!g.background_tick(1.0));
+        assert!(seen.borrow().left && g.run.is_none());
+        assert_eq!(seen.borrow().ticks, 118);
+    }
+
+    #[test]
+    fn practice_stops_in_the_background() {
+        let mut g = game(None);
+        g.perform(Cmd::StartPractice);
+        run(&mut g, 240);
+        g.background();
+        assert!(matches!(g.phase(), Some(Phase::Paused { .. })));
+        let ticks = g.run.as_ref().unwrap().view().world.tick;
+        assert!(!g.background_tick(120.0));
+        assert!(g.has_session());
+        assert_eq!(g.run.as_ref().unwrap().view().world.tick, ticks);
+    }
+
+    #[derive(Default)]
+    struct Locks(Rc<RefCell<Vec<bool>>>);
+
+    impl crate::platform::Platform for Locks {
+        fn nearby(&mut self, on: bool) {
+            self.0.borrow_mut().push(on);
+        }
+    }
+
+    #[test]
+    fn the_radios_rest_while_the_join_screen_is_hidden() {
+        let locks = Locks::default();
+        let calls = locks.0.clone();
+        let mut g = game(None);
+        g.platform = Box::new(locks);
+        g.perform(Cmd::Search);
+        g.background();
+        g.hidden();
+        g.hidden();
+        g.foreground();
+        g.foreground();
+        assert_eq!(*calls.borrow(), [true, false, true]);
+        g.perform(Cmd::Back);
+        calls.borrow_mut().clear();
+        g.hidden();
+        g.foreground();
+        assert_eq!(*calls.borrow(), [false], "not wanted on the title screen");
+    }
+
+    #[test]
+    fn settings_and_identity_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("severending-game-{}", std::process::id()));
+        let mut g = game(Some(dir.clone()));
+        g.save.settings.swap_hands = true;
+        g.perform(Cmd::Changed);
+        g.perform(Cmd::Reroll);
+        let name = g.save.name.clone();
+        let again = game(Some(dir.clone()));
+        assert!(again.save.settings.swap_hands);
+        assert_eq!(again.save.name, name);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Once since the app was started: a new run does not bring it back, and the save knows nothing of it.
+    #[test]
+    fn a_rammer_is_explained_once_and_not_written_down() {
+        let dir = std::env::temp_dir().join(format!("sev-tip-{}", std::process::id()));
+        let file = dir.join(Save::FILE);
+        let mut g = game(Some(dir.clone()));
+        g.store();
+        let before = std::fs::read(&file).expect("a save");
+        let (_, seen) = co_op(Phase::Playing);
+        let begin = |g: &mut Game| {
+            let mut view = crate::demo::view("night-ram").expect("a posed view");
+            view.phase = Phase::Playing;
+            g.run = Some(Box::new(Fake {
+                view,
+                seen: seen.clone(),
+            }));
+            run(g, 2);
+            g.tips.now()
+        };
+        assert_eq!(begin(&mut g), Some(crate::ui::tip::Tip::Run));
+        run(&mut g, 200);
+        assert_eq!(g.tips.now(), None);
+        g.perform(Cmd::PlayAgain);
+        assert_eq!(begin(&mut g), None);
+        g.store();
+        assert_eq!(std::fs::read(&file).expect("a save"), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A night that has just ended for one samurai.
+    fn night_over(end: End, balance: u8) -> (Game, Rc<RefCell<Seen>>) {
+        let (mut g, seen) = co_op(Phase::Results);
+        let mut view = idle_view(&g.save, Place::Fair);
+        view.phase = Phase::Results;
+        view.config.scenario = Scenario::Night;
+        view.world.over = Some(end);
+        view.world.players[0].balance = balance;
+        g.run = Some(Box::new(Fake {
+            view,
+            seen: seen.clone(),
+        }));
+        (g, seen)
+    }
+
+    fn fell() -> End {
+        End::Fell(sev_sim::FinalBlow {
+            player: 0,
+            kind: sev_sim::ZombieKind::Shuffler,
+            shape: sev_sim::Shape::Hand,
+            attack: sev_sim::AttackKind::Jab,
+        })
+    }
+
+    #[test]
+    fn a_night_is_the_default_and_lasting_one_opens_endless() {
+        let mut g = game(None);
+        assert_eq!(g.config(1).scenario, Scenario::Night);
+        g.perform(Cmd::Mode(true));
+        assert_eq!(g.config(1).scenario, Scenario::Night, "still closed");
+
+        let (mut lost, _) = night_over(fell(), 0);
+        run(&mut lost, 2);
+        assert!(
+            !lost.save.endless_open(Place::Fair),
+            "falling opens nothing"
+        );
+
+        let (mut g, _) = night_over(End::Bell, 3);
+        run(&mut g, 2);
+        assert!(g.save.endless_open(Place::Fair));
+        assert_eq!(g.save.lanterns_at(PLACE), 0b011);
+        assert_eq!(
+            g.save.best(Place::Fair).score,
+            0,
+            "a night is not an Endless record"
+        );
+        assert_eq!(g.config(1).scenario, Scenario::Night);
+        g.perform(Cmd::Leave);
+        g.perform(Cmd::Mode(true));
+        assert_eq!(g.config(1).scenario, Scenario::Run);
+        g.perform(Cmd::Mode(false));
+        assert_eq!(g.config(2).scenario, Scenario::Night);
+    }
+
+    #[test]
+    fn the_command_line_picks_the_mode_whatever_is_open() {
+        let mut g = game(None);
+        g.opts.scenario = Some(Scenario::Run);
+        assert_eq!(g.config(1).scenario, Scenario::Run);
+    }
+
+    #[test]
+    fn the_hosts_choice_reaches_the_room() {
+        let (mut g, seen) = co_op(Phase::Lobby);
+        g.save.record_night(PLACE, 1, 0);
+        g.perform(Cmd::Mode(true));
+        let seed = g.run.as_ref().unwrap().view().config.seed;
+        let told = seen.borrow().config.expect("the room was told");
+        assert_eq!((told.scenario, told.seed), (Scenario::Run, seed));
+    }
+
+    #[test]
+    fn a_practice_night_starts_a_night() {
+        let mut g = game(None);
+        g.perform(Cmd::StartPractice);
+        run(&mut g, 2);
+        let view = g.run.as_ref().unwrap().view();
+        assert_eq!(view.config.scenario, Scenario::Night);
+    }
+
+    #[test]
+    fn the_bell_is_held_and_then_play_again_answers() {
+        let (mut g, seen) = night_over(End::Bell, 3);
+        run(&mut g, 60);
+        tap(&mut g, 0.402, 0.82);
+        assert_eq!(seen.borrow().again, 0, "nothing to press yet");
+        assert_eq!(g.lanterns_sounded, 0);
+        run(&mut g, 106);
+        assert_eq!(g.lanterns_sounded, 1, "one at a time");
+        run(&mut g, 60);
+        assert_eq!(g.lanterns_sounded, 3);
+        tap(&mut g, 0.402, 0.82);
+        assert_eq!(seen.borrow().again, 1);
+    }
+
+    #[test]
+    fn a_loss_can_be_tried_again_inside_two_seconds() {
+        let (mut g, seen) = night_over(fell(), 0);
+        run(&mut g, 90);
+        tap(&mut g, 0.402, 0.82);
+        assert_eq!(seen.borrow().again, 1);
+    }
+
+    #[test]
+    fn credits_are_reached_from_the_title_and_left_again() {
+        let mut g = game(None);
+        run(&mut g, 30);
+        tap(&mut g, 0.694, 0.092);
+        assert_eq!(g.screen, Screen::Credits);
+        run(&mut g, 30);
+        // A drag scrolls and presses nothing.
+        g.touch(3, TouchPhase::Down, (1200.0, 900.0), 0.0);
+        g.touch(3, TouchPhase::Move, (1200.0, 300.0), 0.0);
+        run(&mut g, 2);
+        g.touch(3, TouchPhase::Up, (1200.0, 300.0), 0.0);
+        run(&mut g, 2);
+        assert_eq!(g.screen, Screen::Credits);
+        assert!(g.credits.offset() > 100.0, "the list moved and stayed");
+        tap(&mut g, 0.046, 0.088);
+        assert_eq!(g.screen, Screen::Title);
+        g.perform(Cmd::Credits);
+        g.back();
+        assert_eq!(g.screen, Screen::Title);
+        assert!(!g.quit);
+    }
+
+    #[test]
+    fn an_act_is_announced_with_balance_only_if_some_came_back() {
+        let (mut g, _) = co_op(Phase::Playing);
+        g.events(&[Event::Act { act: 0 }], 0, Some(3));
+        assert!(g.hud.act.is_none(), "the start says nothing");
+        g.events(&[Event::Act { act: 1 }], 0, Some(3));
+        assert_eq!(g.hud.act, Some((1, false, 0.0)));
+        g.events(&[Event::Act { act: 2 }], 0, Some(2));
+        assert_eq!(g.hud.act, Some((2, true, 0.0)));
+    }
+
+    #[test]
+    fn a_guest_told_late_that_the_bell_rang_still_gets_the_lanterns() {
+        let (mut g, seen) = co_op(Phase::Results);
+        let untold = |g: &Game| {
+            let mut view = idle_view(&g.save, Place::Fair);
+            view.phase = Phase::Results;
+            view.config.scenario = Scenario::Night;
+            view
+        };
+        let view = untold(&g);
+        g.run = Some(Box::new(Fake {
+            view,
+            seen: seen.clone(),
+        }));
+        run(&mut g, 2);
+        assert!(!g.save.endless_open(Place::Fair));
+        let mut view = untold(&g);
+        view.world.over = Some(End::Bell);
+        g.run = Some(Box::new(Fake { view, seen }));
+        run(&mut g, 2);
+        assert!(g.save.endless_open(Place::Fair));
+    }
+
+    #[test]
+    fn a_guest_keeps_lanterns_won_where_they_have_never_been() {
+        let (mut g, seen) = co_op(Phase::Results);
+        assert!(!g.save.open(Place::Bath));
+        let mut view = idle_view(&g.save, Place::Bath);
+        view.phase = Phase::Results;
+        view.config.scenario = Scenario::Night;
+        view.seats.push(view.seats[0].clone());
+        view.world.players.push(view.world.players[0].clone());
+        view.me = 1;
+        view.world.over = Some(End::Bell);
+        g.run = Some(Box::new(Fake { view, seen }));
+        run(&mut g, 2);
+        assert_eq!(g.save.lanterns_at(place_key(Place::Bath)) & 1, 1);
+        assert_eq!(g.save.lantern_count(), 2);
+        assert!(g.save.open(Place::Bath) && g.save.endless_open(Place::Bath));
+        let said = opened(g.ended.expect("over").lanterns, &g.save);
+        assert_eq!(
+            said,
+            ["The Bathhouse is open", "Endless is open: Bathhouse"]
+        );
+    }
+
+    #[test]
+    fn a_dragged_slider_is_written_once_let_go() {
+        let dir = std::env::temp_dir().join(format!("severending-drag-{}", std::process::id()));
+        let mut g = game(Some(dir.clone()));
+        g.touch(4, TouchPhase::Down, (10.0, 1000.0), 0.0);
+        g.save.settings.music = 0.25;
+        g.perform(Cmd::Changed);
+        assert!(!Save::path(&dir).exists());
+        g.touch(4, TouchPhase::Up, (10.0, 1000.0), 0.0);
+        run(&mut g, 1);
+        assert_eq!(Save::load(&dir).settings.music, 0.25);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_scripted_player_keeps_a_save_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("severending-bot-{}", std::process::id()));
+        let opts = Options {
+            bot: true,
+            ..Options::default()
+        };
+        let game = Game::new(
+            opts,
+            Some(dir.clone()),
+            &Library::default(),
+            Box::new(crate::platform::Desktop),
+            Audio::silent(),
+        );
+        game.store();
+        let kept = (
+            dir.join(Save::TEST_FILE).exists(),
+            Save::path(&dir).exists(),
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept, (true, false));
+    }
+
+    /// A phone on which nobody may touch a radio.
+    struct NoRadio;
+
+    impl Platform for NoRadio {
+        fn nearby(&mut self, _: bool) {
+            panic!("the Try-out has no business with the network");
+        }
+        fn bluetooth(&mut self) -> Option<&mut dyn bt::Radio> {
+            panic!("the Try-out has no business with Bluetooth");
+        }
+    }
+
+    fn tryout_game(data_dir: Option<PathBuf>) -> Game {
+        let opts = Options {
+            seed: Some(5),
+            tryout: true,
+            ..Options::default()
+        };
+        Game::new(
+            opts,
+            data_dir,
+            &Library::default(),
+            Box::new(NoRadio),
+            Audio::silent(),
+        )
+    }
+
+    /// A phone with 0.2.0 has opened a room on this Wi-Fi: the list knows of it for as long as it is heard, and no longer once nobody searches.
+    #[test]
+    fn a_room_of_another_version_is_heard_of() {
+        let port = 21_000 + (std::process::id() % 9_000) as u16;
+        let mut g = crate::layout_tests::game("join", 1);
+        g.rooms.clear();
+        g.browser = Some(WifiBrowser::on_port(port).unwrap());
+        run(&mut g, 2);
+        assert!(!g.other_version);
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let older = [&b"SEVB\x09"[..], &[0; 40]].concat();
+        socket.send_to(&older, ("127.0.0.1", port)).unwrap();
+        for _ in 0..500 {
+            run(&mut g, 1);
+            if g.other_version {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(g.other_version && g.rooms.is_empty());
+        g.stop_search();
+        assert!(!g.other_version);
+    }
+
+    #[test]
+    fn the_tryout_touches_no_radio_and_knows_no_rooms() {
+        let mut g = tryout_game(None);
+        run(&mut g, 5);
+        for cmd in [
+            Cmd::Nearby,
+            Cmd::Practice,
+            Cmd::Host,
+            Cmd::HostWhere,
+            Cmd::WhereTo,
+            Cmd::ChoosePlace(Place::Bath),
+            Cmd::Search,
+            Cmd::Retry,
+            Cmd::Rooms,
+            Cmd::ChangeConnection,
+            Cmd::Carrier(Carrier::Bluetooth),
+            Cmd::Mode(false),
+        ] {
+            g.perform(cmd);
+            run(&mut g, 1);
+            assert_eq!(g.screen, Screen::Title);
+            assert!(g.run.is_none() && !g.choosing);
+        }
+        g.perform(Cmd::StartPractice);
+        run(&mut g, 240);
+        assert_eq!(g.phase(), Some(Phase::Playing));
+        assert_eq!(g.place(), Place::Fair);
+        g.background();
+        assert!(!g.background_tick(1.0), "alone it simply stops");
+        g.hidden();
+        g.foreground();
+        g.back();
+        g.perform(Cmd::Leave);
+        assert_eq!(g.screen, Screen::Title);
+        g.background();
+        g.hidden();
+        g.foreground();
+        run(&mut g, 5);
+        assert_eq!(g.screen, Screen::Title);
+    }
+
+    #[test]
+    fn a_tryout_run_is_kept_and_tried_again_inside_two_seconds() {
+        let dir = std::env::temp_dir().join(format!("severending-tryout-{}", std::process::id()));
+        let over = |g: &mut Game| {
+            let mut view = idle_view(&g.save, Place::Fair);
+            view.phase = Phase::Results;
+            view.config.scenario = Scenario::Tryout;
+            view.world.score.ticks = 95 * sev_sim::TICK_HZ;
+            view.world.over = Some(fell());
+            let seen = Rc::new(RefCell::new(Seen::default()));
+            g.run = Some(Box::new(Fake {
+                view,
+                seen: seen.clone(),
+            }));
+            seen
+        };
+        let mut g = tryout_game(Some(dir.clone()));
+        let seen = over(&mut g);
+        run(&mut g, 90);
+        assert_eq!(g.save.tryout_best().time, 95);
+        assert!(g.save.tryout_best().score >= 950);
+        assert_eq!(g.save.best(Place::Fair), Best::default(), "apart from it");
+        tap(&mut g, 0.402, 0.82);
+        assert_eq!(seen.borrow().again, 1);
+        let kept = tryout_game(Some(dir.clone())).save.tryout_best().time;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(kept, 95, "it is still there the next day");
+    }
+}

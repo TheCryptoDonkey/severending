@@ -1,0 +1,11 @@
+[package]
+name = "sev-sim"
+description = "Severending: the rules. Pure and deterministic."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = { version = "0.29", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

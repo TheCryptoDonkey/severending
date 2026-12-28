@@ -1,0 +1,11 @@
+[package]
+name = "sev-audio"
+description = "Severending: recorded sound, synthesised stand-ins and adaptive music."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lewton = { version = "0.10", default-features = false, features = ["ogg"] }
+rodio = { version = "0.20", default-features = false }
+log = "0.4"

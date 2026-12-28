@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="severending_bg">#17102E</color>
+    <!-- Fullscreen, no title bar, dusk until the first frame. -->
+    <style name="SeverendingTheme" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowBackground">@color/severending_bg</item>
+        <item name="android:colorBackground">@color/severending_bg</item>
+    </style>
+</resources>

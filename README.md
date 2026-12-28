@@ -1,0 +1,106 @@
+# Severending
+
+A co-op phone game for one to four players. Tiny samurai with enormous swords are stuck in a lantern fair with zombies that
+cannot be killed. Every cut makes two problems out of one: the legs still kick, the arms still swing, and even
+the fingers have a go. Last five minutes together, until the temple bell.
+
+Android (arm64, Android 8 or later; Bluetooth play needs Android 10), played in landscape. No accounts, no internet, no
+adverts: up to four phones find each other over the same Wi-Fi or a hotspot, or two over Bluetooth.
+
+## Playing
+
+| Left thumb | Right thumb |
+|---|---|
+| Drag anywhere to run | Swipe left or right: sweep |
+| | Swipe diagonally: chop down or rise up, to that side |
+| | Swipe up: jump over low attacks |
+| | Swipe down: roll under high ones |
+| | Draw a circle: spin |
+
+Settings swap the hands over.
+
+- Three diamonds are your balance. Lose them all and you are down until your partner stands by you to help you up.
+- **A night** is five minutes in three acts: a few walkers, then sprinters and processions, then everything. When a new act
+  begins, everybody standing gets one diamond back.
+- Nothing you cut ever leaves. When the fair gets crowded, halves of the same zombie find each other again and get up.
+- **Four stalls** lean over the ways in. Cut one down and it blocks its gap for nine seconds, then stands up again.
+- The score is time alive, 10 points a second. After the first minute a bell may ring and light up a passage: get
+  everybody through it in time for 40 more.
+- The night ends with the bell, or when nobody is left standing. Three lanterns: for lasting it, for nobody having been
+  pulled up (alone: for two diamonds left), and for 3280 points.
+- Lasting one night opens **Endless**: no bell, as long as you can.
+- **Practice alone** is the same game for one.
+
+## Building
+
+Rust (stable), the Android SDK and NDK, and `cargo-ndk`. No Gradle.
+
+```sh
+tools/build-apk.sh            # the APK, in ~/.cache/severending-android/out
+DIAG=1 tools/build-apk.sh     # the same, but it listens to launch arguments
+TRYOUT=1 tools/build-apk.sh   # the Try-out: an app of its own beside the normal one, for one player
+cargo run --release           # on a Linux desktop, with the keys below
+cargo run --release -- --tryout   # the Try-out there
+cargo test --workspace
+```
+
+Desktop keys: WASD or arrows to run; J and L sweep, U and O rise, N and `.` chop; I jumps, K rolls, Q and E spin.
+
+The APK is signed with the machine's Android debug key, so it is for trying out, not for a store.
+
+Every version that goes on a device has a number of its own: `docs/versions.md`. The script refuses one that is taken.
+
+The models are made by Blender scripts in `art/` and checked in as GLB files, so Blender is only needed to change them:
+`art/build.sh` for the characters, `art/arena/build.sh` for the places. Both write the `.blend` files as well, which are not
+checked in.
+
+## Finding your way around
+
+| | |
+|---|---|
+| `crates/sev-sim` | The rules, at 60 steps a second. Same inputs and seed, same run. No clock, no graphics |
+| `crates/sev-net` | Sessions of up to four phones over any packet link: snapshots, prediction, dropping out and coming back |
+| `crates/sev-render` | The renderer, on wgpu |
+| `crates/sev-stage` | Animation, camera and effects: turns what the rules say into something to look at |
+| `crates/sev-audio` | Every sound and the music, from recordings; `assets/SOURCES.tsv` lists where each came from |
+| `app` | Touch, menus, settings, Wi-Fi and Bluetooth, Android and desktop shells |
+| `docs/SPEC.md` | How it all fits together, and the numbers |
+| `docs/versions.md` | Every version that has been on a device |
+
+## Testing it
+
+`cargo test --workspace` runs everything and takes a while. The game is not finished, and 13 tests are known to fail. They mark
+open points and are left as they are until those are settled:
+
+- `sev-sim`: `a_competent_player_is_never_left_alone`, `the_stress_scene_is_cheap`, `an_armful_does_not_jump`,
+  `a_crowded_night_joins_only_out_of_reach`, `odd_nights_in_the_fair`, `newcomers_are_counted_by_heads`,
+  `a_roll_on_the_wet_floor_goes_further_and_is_immune_throughout`
+- `sev-net`: `a_bump_hardly_puts_anybody_right_over_good_wifi`, `a_bump_hardly_puts_anybody_right_over_bluetooth`,
+  `only_what_the_host_decides_puts_the_own_samurai_right`, `a_runner_going_by_hurts_the_guest_only_if_it_touches`,
+  `two_seconds_after_a_change_both_see_the_same`, `what_matters_most_is_heard_in_time_on_a_narrow_radio`
+
+`severending --help` lists the switches. On a phone they work in `DIAG` builds:
+
+```sh
+adb shell "am start -n org.decented.severending/.SeverendingActivity --es args '--stress --bot --fps'"
+```
+
+`--host` on one device and `--join-first` on another put them in the same room; `--stress` on the host gives the busiest
+scene: two samurai, up to 96 pieces, an open passage and a rescue. Results are in `docs/measurements`.
+
+## Limits worth knowing
+
+- Wi-Fi play is not encrypted. Play on networks you trust.
+- If the app is closed during a game, that phone cannot get back into that game. It waits and gets in at the next break.
+  A dropped connection can come back, for ten seconds.
+- If the app is closed suddenly in a full room before the game starts and opened again at once, it says that the room is
+  full. After ten seconds it gets in.
+- If every phone but the one that opened the room loses touch just before the end of a game, and that one presses Play again
+  before any is back, they come back to the room without their results. That game is then not kept on them.
+- Somebody on your own Wi-Fi who wants to be a nuisance can keep your room out of the list of rooms. They cannot get into
+  your game or stop it that way. Play over Bluetooth, or on another Wi-Fi.
+- Whoever joins has to dodge a charging zombie about a seventh of a second earlier than the one who opened the room.
+- On a poor Bluetooth connection a blow is sometimes shown a moment late on the phone that joined.
+
+MIT licence. The music and sounds are by Decented under CC BY 4.0, made from CC0 recordings: see
+`crates/sev-audio/assets/LICENCE.md`. Fonts are under the SIL Open Font Licence, next to their files.

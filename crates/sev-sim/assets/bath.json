@@ -1,0 +1,83 @@
+{
+ "name": "The Bathhouse",
+ "bounds": {"min": [-22, -16], "max": [22, 16], "corner_radius": 3.0},
+ "blocks": [
+  {"id": "pool_w", "kind": "pool", "min": [-8, -5], "max": [-5.2, 5], "height": 0},
+  {"id": "pool_c", "kind": "pool", "min": [-2.8, -5], "max": [2.8, 5], "height": 0},
+  {"id": "pool_e", "kind": "pool", "min": [5.2, -5], "max": [8, 5], "height": 0},
+  {"id": "room_nw", "kind": "room", "min": [-18, -12.4], "max": [-8.6, -9.0], "height": 3.0},
+  {"id": "room_nc", "kind": "room", "min": [-5, -12.4], "max": [5, -9.4], "height": 3.2},
+  {"id": "room_ne", "kind": "room", "min": [8.6, -12.4], "max": [18, -9.0], "height": 3.0},
+  {"id": "room_sw", "kind": "room", "min": [-18, 9], "max": [-10, 12.4], "height": 2.8},
+  {"id": "room_se", "kind": "room", "min": [10, 9], "max": [18, 12.4], "height": 2.8},
+  {"id": "tubs_w", "kind": "tub", "min": [-15.4, -3.4], "max": [-12.8, 0.4], "height": 1.1},
+  {"id": "tubs_e", "kind": "tub", "min": [12.8, -0.4], "max": [15.4, 3.4], "height": 1.1}
+ ],
+ "posts": [
+  {"id": "bridge_w_nw", "pos": [-5.4, -5.1], "radius": 0.2},
+  {"id": "bridge_w_ne", "pos": [-2.6, -5.1], "radius": 0.2},
+  {"id": "bridge_w_sw", "pos": [-5.4, 5.1], "radius": 0.2},
+  {"id": "bridge_w_se", "pos": [-2.6, 5.1], "radius": 0.2},
+  {"id": "bridge_e_nw", "pos": [2.6, -5.1], "radius": 0.2},
+  {"id": "bridge_e_ne", "pos": [5.4, -5.1], "radius": 0.2},
+  {"id": "bridge_e_sw", "pos": [2.6, 5.1], "radius": 0.2},
+  {"id": "bridge_e_se", "pos": [5.4, 5.1], "radius": 0.2}
+ ],
+ "barriers": [
+  {"id": "west_bench", "min": [-19.6, 3.5], "max": [-19.1, 6.5], "height": 0.5},
+  {"id": "east_bench", "min": [19.1, -6.5], "max": [19.6, -3.5], "height": 0.5},
+  {"id": "south_bench", "min": [-2.2, 12.6], "max": [2.2, 13.1], "height": 0.5},
+  {"id": "stools_w", "min": [-9.8, -6.6], "max": [-8.8, -6.1], "height": 0.45},
+  {"id": "stools_e", "min": [8.8, 6.1], "max": [9.8, 6.6], "height": 0.45}
+ ],
+ "lanterns": [
+  {"pos": [-4, 2.6, -5.6], "radius": 6, "intensity": 1.0},
+  {"pos": [4, 2.6, -5.6], "radius": 6, "intensity": 1.0},
+  {"pos": [-4, 2.6, 5.6], "radius": 6, "intensity": 1.0},
+  {"pos": [4, 2.6, 5.6], "radius": 6, "intensity": 1.0},
+  {"pos": [0, 3.4, -9.0], "radius": 7, "intensity": 1.2},
+  {"pos": [-8.4, 3, -8.2], "radius": 7, "intensity": 1.0},
+  {"pos": [8.4, 3, -8.2], "radius": 7, "intensity": 1.0},
+  {"pos": [-9.6, 3, 8.6], "radius": 7, "intensity": 1.0},
+  {"pos": [9.6, 3, 8.6], "radius": 7, "intensity": 1.0},
+  {"pos": [0, 3.2, 9.5], "radius": 8, "intensity": 1.2},
+  {"pos": [-14, 2.6, -4.4], "radius": 5.5, "intensity": 1.0},
+  {"pos": [14, 2.6, 4.4], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-21.4, 3, -8], "radius": 7, "intensity": 1.0},
+  {"pos": [-21.4, 3, 0], "radius": 7, "intensity": 1.2},
+  {"pos": [-21.4, 3, 8], "radius": 7, "intensity": 1.0},
+  {"pos": [21.4, 3, -8], "radius": 7, "intensity": 1.0},
+  {"pos": [21.4, 3, 0], "radius": 7, "intensity": 1.2},
+  {"pos": [21.4, 3, 8], "radius": 7, "intensity": 1.0},
+  {"pos": [-13, 3, -15.4], "radius": 7, "intensity": 1.0},
+  {"pos": [0, 3, -15.4], "radius": 7, "intensity": 1.0},
+  {"pos": [13, 3, -15.4], "radius": 7, "intensity": 1.0},
+  {"pos": [-13, 3, 15.4], "radius": 7, "intensity": 1.0},
+  {"pos": [-4, 3, 15.4], "radius": 7, "intensity": 1.0},
+  {"pos": [5, 3, 15.4], "radius": 7, "intensity": 1.0},
+  {"pos": [14, 3, 15.4], "radius": 7, "intensity": 1.0}
+ ],
+ "spawns": [
+  {"id": "west_door", "pos": [-21.4, 0], "facing": [1, 0]},
+  {"id": "east_door", "pos": [21.4, 0], "facing": [-1, 0]},
+  {"id": "north_west_door", "pos": [-7, -15.4], "facing": [0, 1]},
+  {"id": "north_east_door", "pos": [7, -15.4], "facing": [0, 1]},
+  {"id": "south_west_door", "pos": [-7.5, 15.4], "facing": [0, -1]},
+  {"id": "south_east_door", "pos": [7.5, 15.4], "facing": [0, -1]}
+ ],
+ "passages": [
+  {"id": "west_bridge", "name": "Crane Bridge", "min": [-5.2, -5], "max": [-2.8, 5], "axis": "z"},
+  {"id": "east_bridge", "name": "Turtle Bridge", "min": [2.8, -5], "max": [5.2, 5], "axis": "z"},
+  {"id": "towel_lane", "name": "Towel Lane", "min": [-6, -15.6], "max": [6, -12.4], "axis": "x"}
+ ],
+ "square": {"min": [-8, 5], "max": [8, 12]},
+ "player_starts": [[-1.3, 8.2], [1.3, 8.2], [-3.6, 9.4], [3.6, 9.4]],
+ "bell": [0, 4.4, -8.8],
+ "pools": [
+  {"id": "pool_w", "min": [-8, -5], "max": [-5.2, 5]},
+  {"id": "pool_c", "min": [-2.8, -5], "max": [2.8, 5]},
+  {"id": "pool_e", "min": [5.2, -5], "max": [8, 5]}
+ ],
+ "stalls": [],
+ "paths": []
+}

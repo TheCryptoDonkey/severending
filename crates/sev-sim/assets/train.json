@@ -1,0 +1,64 @@
+{
+ "name": "The Night Train",
+ "bounds": {"min": [-27, -4.5], "max": [27, 4.5], "corner_radius": 1.0},
+ "blocks": [
+  {"id": "gap_wn", "kind": "gap", "min": [-9.7, -4.5], "max": [-8.3, -2], "height": 0},
+  {"id": "gap_ws", "kind": "gap", "min": [-9.7, 2], "max": [-8.3, 4.5], "height": 0},
+  {"id": "gap_en", "kind": "gap", "min": [8.3, -4.5], "max": [9.7, -2], "height": 0},
+  {"id": "gap_es", "kind": "gap", "min": [8.3, 2], "max": [9.7, 4.5], "height": 0},
+  {"id": "crates_front", "kind": "crates", "min": [-20.6, -0.9], "max": [-14.6, 0.7], "height": 1.6},
+  {"id": "kitchen", "kind": "kitchen", "min": [-3, -0.9], "max": [3, 0.9], "height": 2.2},
+  {"id": "crates_back", "kind": "crates", "min": [14.6, -0.7], "max": [20.6, 0.9], "height": 1.6}
+ ],
+ "posts": [
+  {"id": "mast_a", "pos": [-24.4, -2.6], "radius": 0.2},
+  {"id": "mast_b", "pos": [-11.4, 2.8], "radius": 0.2},
+  {"id": "mast_c", "pos": [11.4, -2.8], "radius": 0.2},
+  {"id": "mast_d", "pos": [24.4, 2.6], "radius": 0.2}
+ ],
+ "barriers": [
+  {"id": "bench_a", "min": [-23.6, 2.2], "max": [-22.0, 2.7], "height": 0.5},
+  {"id": "bench_b", "min": [-6.6, -3.2], "max": [-5.0, -2.7], "height": 0.5},
+  {"id": "bench_c", "min": [5.0, 2.7], "max": [6.6, 3.2], "height": 0.5},
+  {"id": "bench_d", "min": [22.0, -2.7], "max": [23.6, -2.2], "height": 0.5}
+ ],
+ "lanterns": [
+  {"pos": [-25, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-25, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-19, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-19, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-13, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-13, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-6, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [-6, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [0, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [0, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [6, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [6, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [13, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [13, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [19, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [19, 2.8, 4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [25, 2.8, -4.2], "radius": 5.5, "intensity": 1.0},
+  {"pos": [25, 2.8, 4.2], "radius": 5.5, "intensity": 1.0}
+ ],
+ "spawns": [
+  {"id": "front", "pos": [-26.4, 0], "facing": [1, 0]},
+  {"id": "back", "pos": [26.4, 0], "facing": [-1, 0]},
+  {"id": "north_front", "pos": [-17.6, -3.9], "facing": [0, 1]},
+  {"id": "north_back", "pos": [6.8, -3.9], "facing": [0, 1]},
+  {"id": "south_front", "pos": [-6.8, 3.9], "facing": [0, -1]},
+  {"id": "south_back", "pos": [17.6, 3.9], "facing": [0, -1]}
+ ],
+ "passages": [
+  {"id": "front_car", "name": "Lantern Car", "min": [-20.6, -4.5], "max": [-14.6, -0.9], "axis": "x"},
+  {"id": "kitchen_car", "name": "Kitchen Car", "min": [-3, 0.9], "max": [3, 4.5], "axis": "x"},
+  {"id": "drum_car", "name": "Drum Car", "min": [14.6, -4.5], "max": [20.6, -0.7], "axis": "x"}
+ ],
+ "square": {"min": [-7, 1], "max": [7, 4.4]},
+ "player_starts": [[-5.4, 1.2], [-5.4, -1.2], [5.4, 1.2], [5.4, -1.2]],
+ "bell": [-25.6, 3.2, 0],
+ "stalls": [],
+ "pools": [],
+ "paths": []
+}

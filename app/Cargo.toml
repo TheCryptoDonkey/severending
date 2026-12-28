@@ -1,0 +1,46 @@
+[package]
+name = "severending"
+description = "Severending: a co-op survival game where both halves keep chasing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "severending"
+crate-type = ["rlib", "cdylib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "severending"
+path = "src/main.rs"
+
+[features]
+# The Try-out: an app of its own, for one player. See tools/build-apk.sh.
+tryout = []
+
+[dependencies]
+sev-sim = { path = "../crates/sev-sim" }
+sev-net = { path = "../crates/sev-net" }
+sev-render = { path = "../crates/sev-render" }
+sev-stage = { path = "../crates/sev-stage" }
+sev-audio = { path = "../crates/sev-audio" }
+glam = "0.29"
+wgpu = { version = "29", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "gles"] }
+winit = "0.30"
+egui = "0.34"
+egui-wgpu = { version = "0.34", default-features = false, features = ["winit"] }
+pollster = "0.4"
+log = "0.4"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.14"
+jni = "0.21"
+ndk-context = "0.1"
