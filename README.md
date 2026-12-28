@@ -65,6 +65,21 @@ The models are made by Blender scripts in `art/` and checked in as GLB files, so
 `art/build.sh` for the characters, `art/arena/build.sh` for the places. Both write the `.blend` files as well, which are not
 checked in.
 
+## Releases
+
+Builds are on the [GitHub releases](https://github.com/decented/severending/releases) page and on Zapstore, both the same APK.
+
+1. Raise the number in `Cargo.toml` and merge it. Run the tests.
+2. `tools/build-apk.sh` from that commit, on the computer that has the release key at `~/.severending-release/severending.keystore`.
+   Check the certificate with `apksigner verify --print-certs`: its SHA-256 is
+   `da361a38fa597714045d1ea3b94fa3f17fff1acc5681132c1bcd885b30afa2df`. Android takes no update signed with another key, so
+   keep a backup of it.
+3. Tag the commit `v<number>` and attach the APK to a GitHub release.
+4. Copy the APK to `severending.apk` in this folder (git ignores it), then `zsp check` and `zsp publish`, which read `zapstore.yaml`. `zapstore/icon.png` is the launcher icon in one layer.
+5. Add the number and its commit to `docs/versions.md`.
+
+Copies from before this key (0.1.0, 0.2.0 and the first 0.3.0) have to be uninstalled first, and their scores go with them.
+
 ## Finding your way around
 
 | | |
