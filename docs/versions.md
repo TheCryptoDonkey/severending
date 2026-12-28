@@ -20,3 +20,5 @@ The first three were given the same number. That does not happen again.
 Everything before that last row was signed with a debug key. Android takes no update from one key to the other: those copies have to be uninstalled first.
 
 0.3.1 is kept free for the way back from 0.3.0: 51faa5a once more, under a number that Android takes over 0.3.0. After it, or beside it, the next new version is 0.3.2 or higher.
+
+0.4.0 gets its row when it is released. Until then a copy of 9d71a14 with that number, signed with the debug key, is on two test phones. Messages: 11. New in it: the Lobber, which picks up arms and hands and throws them at a circle on the floor.
