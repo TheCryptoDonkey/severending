@@ -34,6 +34,12 @@ try stops 0.1.0 '0.1.0 | 887b77a'
 try stops 0.0.9 '0.1.0 | 887b77a'
 try stops 0.9.0 '0.10.0 | 887b77a' '0.2.0 | 88cf3d7'
 try stops 0.2.9 '0.2.10 | 887b77a'
+# The same version once more, if that is asked for; never a lower one.
+export AGAIN=1
+try builds 0.1.0 '0.1.0 | 887b77a'
+try stops 0.1.0 '0.1.0 | 887b77a' '0.2.0 | 88cf3d7'
+try stops 0.0.9 '0.1.0 | 887b77a'
+unset AGAIN
 # Rows that cannot be read.
 for row in '**0.2.0** | 887b77a' '`0.2.0` | 887b77a' 'v0.2.0 | 887b77a' '0.2 | 887b77a' '0.2.0-test | 887b77a' '0.2.0 | ' '0.2.0 | today'; do
     try stops 0.3.0 "$row"

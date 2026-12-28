@@ -12,10 +12,14 @@
 #   TRYOUT=1 tools/build-apk.sh         # the Try-out: an app of its own beside the normal one, with its own
 #                                       # package, name, icon and data, and no permission but to vibrate.
 #
-# Signs with the existing Android debug keystore, ~/.android/debug.keystore. It never creates a keystore.
+#   AGAIN=1 tools/build-apk.sh          # the number in Cargo.toml once more, although it is on a device already
+#
+# Signing: KEYSTORE if it is given, else a release key at ~/.severending-release/severending.keystore if there is one,
+# else the Android debug keystore, ~/.android/debug.keystore. KEYSTORE_PASS and KEY_ALIAS are "android" and
+# "androiddebugkey" unless given. It never creates a keystore. Android only updates an app that was signed with the same key.
 #
 # Optional environment: ANDROID_HOME, ANDROID_NDK_HOME, BUILD_TOOLS, PLATFORM, JOBS (default 2),
-# NICE (default 19), CARGO_TARGET_DIR (default ~/.cache/twangthang-target), OUT.
+# NICE (default 19), CARGO_TARGET_DIR (default ~/.cache/severending-android/target), OUT.
 
 set -euo pipefail
 
@@ -37,10 +41,18 @@ TRYOUT="${TRYOUT:-0}"
 JOBS="${JOBS:-2}"
 NICE="${NICE:-19}"
 OUT="${OUT:-${XDG_CACHE_HOME:-$HOME/.cache}/severending-android/out}"
-KEYSTORE="$HOME/.android/debug.keystore"
+RELEASE_KEYSTORE="$HOME/.severending-release/severending.keystore"
+if [ -z "${KEYSTORE:-}" ] && [ -f "$RELEASE_KEYSTORE" ]; then KEYSTORE="$RELEASE_KEYSTORE"; fi
+KEYSTORE="${KEYSTORE:-$HOME/.android/debug.keystore}"
+export KEYSTORE_PASS="${KEYSTORE_PASS:-android}"
+KEY_ALIAS="${KEY_ALIAS:-androiddebugkey}"
+AGAIN="${AGAIN:-0}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
-[ -f "$KEYSTORE" ] || die "no debug keystore at $KEYSTORE (this script will not create one)"
+[ -f "$KEYSTORE" ] || die "no keystore at $KEYSTORE. This script does not create one: see README.md, \"Building\""
+if [ "$DIAG" = "1" ] && [ "$KEYSTORE" -ef "$RELEASE_KEYSTORE" ]; then
+    die "DIAG=1 would sign a debuggable app with the release key: set KEYSTORE to another one"
+fi
 for tool in aapt2 zipalign apksigner d8; do [ -x "$BUILD_TOOLS/$tool" ] || die "$tool not in $BUILD_TOOLS"; done
 command -v javac >/dev/null || die "javac not on PATH"
 command -v cargo-ndk >/dev/null || die "cargo-ndk missing"
@@ -75,10 +87,11 @@ while IFS='|' read -r _ number commit _; do
         die "docs/versions.md: cannot read the row '$number | $commit': a plain number and a plain commit, as in 0.2.0 | 88cf3d7"
     LISTED=1
     [ "$number" = "$VERSION" ] && [[ "$HEAD_IS" = "$commit"* ]] && { USED=""; break; }
+    [ "$number" = "$VERSION" ] && [ "${AGAIN:-0}" = 1 ] && continue
     [ "$(code_of "$number")" -lt "$VERSION_CODE" ] || USED="$number ($commit)"
 done < "$REPO/docs/versions.md"
 [ "$LISTED" = 1 ] || die "docs/versions.md names no version"
-[ -z "$USED" ] || die "$VERSION is not a new number: $USED is on a device. Raise it in Cargo.toml (docs/versions.md)."
+[ -z "$USED" ] || die "$VERSION is not a new number: $USED is on a device. Raise it in Cargo.toml (docs/versions.md), or set AGAIN=1 to build the same version once more."
 VERSION_NAME="$VERSION"
 [ "$DIAG" = "1" ] && VERSION_NAME="$VERSION-test"
 
@@ -91,12 +104,15 @@ STAGE="$OUT/stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/lib/$ABI" "$STAGE/classes" "$STAGE/dex"
 
+# Everything after this works without the net.
+( cd "$REPO" && cargo fetch --locked ) || die "cannot fetch the libraries"
+
 # The licences shown in the app belong to exactly what is built. OUT means something else there.
 OUT="$REPO/app/assets/licences.txt" "$REPO/tools/notices.sh"
 
 echo ">>> [1/5] native library"
 export ANDROID_NDK_HOME="$NDK"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/.cache/twangthang-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/severending-android/target}"
 # The shipping library is stripped here, not by cargo, so DIAG builds share the same cache.
 export CARGO_PROFILE_RELEASE_STRIP=false
 REL_FLAG=""
@@ -157,10 +173,10 @@ echo ">>> [4/5] package and align"
 ( cd "$STAGE" && zip -q -r unaligned.apk lib && zip -q -j unaligned.apk dex/classes.dex )
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$STAGE/unaligned.apk" "$STAGE/aligned.apk"
 
-echo ">>> [5/5] sign with the debug keystore"
+echo ">>> [5/5] sign with $KEYSTORE"
 APK="$OUT/${NAME}_${VERSION_NAME}_${ABI}.apk"
-"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
-    --ks-key-alias androiddebugkey --out "$APK" "$STAGE/aligned.apk"
+"$BUILD_TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYSTORE_PASS --key-pass env:KEYSTORE_PASS \
+    --ks-key-alias "$KEY_ALIAS" --out "$APK" "$STAGE/aligned.apk"
 rm -f "$APK.idsig"
 rm -rf "$STAGE"
 ln -sf "$(basename "$APK")" "$OUT/$NAME.apk"

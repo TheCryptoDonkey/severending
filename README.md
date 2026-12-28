@@ -46,9 +46,20 @@ cargo test --workspace
 
 Desktop keys: WASD or arrows to run; J and L sweep, U and O rise, N and `.` chop; I jumps, K rolls, Q and E spin.
 
-The APK is signed with the machine's Android debug key, so it is for trying out, not for a store.
+The APK is signed with a release key at `~/.severending-release/severending.keystore` if there is one, else with the machine's
+Android debug key, `~/.android/debug.keystore`. `KEYSTORE`, `KEYSTORE_PASS` and `KEY_ALIAS` name another. The script never makes a
+key; without any, this makes the debug key as Android's own tools do:
 
-Every version that goes on a device has a number of its own: `docs/versions.md`. The script refuses one that is taken.
+```sh
+keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -keypass android -alias androiddebugkey \
+  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+```
+
+Android only updates an app that was signed with the same key. Another machine has another debug key: there the old app has to
+be uninstalled first, and its scores go with it.
+
+Every version that goes on a device has a number of its own: `docs/versions.md`. The script refuses one that is taken, unless
+`AGAIN=1` asks for the same version once more.
 
 The models are made by Blender scripts in `art/` and checked in as GLB files, so Blender is only needed to change them:
 `art/build.sh` for the characters, `art/arena/build.sh` for the places. Both write the `.blend` files as well, which are not
