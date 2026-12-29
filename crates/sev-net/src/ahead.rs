@@ -29,7 +29,10 @@ const MOST_A_PICTURE: f32 = 0.22;
 pub(crate) const MAKES_UP: f64 = 2.0;
 /// Ticks in which whoever was still walking comes to where it winds up.
 const SET_OUT: f64 = 12.0;
-/// Ticks in which it falls back to the others once its blow is over. Nobody gets over one sooner than in thirty.
+/// What was thrown and then was not goes back by no more than this in a picture, over the ground and in height, however far it was drawn to fly.
+const BACK_A_PICTURE: f32 = 0.4;
+/// Ticks in which it falls back to the others once its blow is over, or longer if they are further behind than that. Nobody gets over one sooner than
+/// in thirty.
 const SETTLE: f64 = 24.0;
 /// Ticks for which a blow that was missed is drawn.
 const REPLAY: f64 = 12.0;
@@ -301,7 +304,8 @@ impl Lead {
     fn is_done(&self, own: f64, at: f64) -> bool {
         let level = match self.broken {
             Some(n) => at >= n,
-            None => own >= self.over + SETTLE,
+            // Not before the others are there: it would do the end of it again.
+            None => own >= self.over + SETTLE && self.last.is_none_or(|l| at >= l.0),
         };
         level && self.fades.0 <= 0.0
     }
@@ -595,7 +599,7 @@ impl Toss {
         let within = if self.broken.is_none() && left > 0.0 {
             most.min(left)
         } else {
-            most
+            most.max(((self.off.0.length() + self.off.1.abs()) / BACK_A_PICTURE) as f64)
         };
         self.fades = (within, within);
     }
@@ -1022,7 +1026,8 @@ impl Ahead {
             }
             let level = match toss.broken {
                 Some(n) => at >= n,
-                None => clock >= toss.lands + SETTLE,
+                // Not before the others are there: it would be in the air again.
+                None => clock >= toss.lands + SETTLE && at >= moment,
             };
             if level && toss.fades.0 <= 0.0 {
                 self.tosses.remove(&id);

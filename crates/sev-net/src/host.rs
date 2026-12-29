@@ -1095,12 +1095,6 @@ impl Host {
             self.events.extend_from_slice(&events);
             let (tick, over) = (run.world().tick, run.world().over.is_some());
             let messages = event_messages(tick, &events);
-            let urgent = run.urgent();
-            for (i, remote) in self.remotes.iter_mut().enumerate() {
-                if urgent >> (i + 1) & 1 == 1 {
-                    remote.next_snapshot = remote.next_snapshot.min(tick);
-                }
-            }
             for event in &events {
                 let (Event::SwingStart { player, .. } | Event::PlayerLeft { player }) = *event
                 else {

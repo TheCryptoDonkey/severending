@@ -14,10 +14,6 @@ pub trait Run: Send {
     fn set_late(&mut self, player: u8, ticks: u8);
     /// The same without a limit, and what this player had seen when they made the input used in the coming tick.
     fn set_sight(&mut self, _player: u8, _late: u8, _sight: Option<Sight>) {}
-    /// A bit per player who should have a snapshot of the last tick at once.
-    fn urgent(&self) -> u8 {
-        0
-    }
     /// How far each samurai was moved in the last tick so that nobody is left in anybody.
     fn made_room(&self) -> [f32; MAX_PLAYERS] {
         [0.0; MAX_PLAYERS]
@@ -51,9 +47,6 @@ impl Run for Sim {
     }
     fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
         Sim::set_sight(self, player as usize, late, sight);
-    }
-    fn urgent(&self) -> u8 {
-        Sim::urgent(self)
     }
     fn made_room(&self) -> [f32; MAX_PLAYERS] {
         *Sim::made_room(self)

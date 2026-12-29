@@ -531,7 +531,12 @@ fn what_is_called_off_is_gone_on_both() {
 fn the_arm_does_not_leap() {
     let mut red = Red::default();
     for link in LINKS.into_iter().filter(|l| l.3) {
-        for act in [Act::Lands, Act::Struck(35), Act::Struck(66)] {
+        for act in [
+            Act::Lands,
+            Act::Struck(35),
+            Act::Struck(66),
+            Act::Struck(82),
+        ] {
             let (log, frames) = film(act, link, 50.0);
             let restart = |own: f64| (own + 40.0).rem_euclid(ROUND as f64) < 80.0;
             let mut worst = (0.0f32, 0.0);

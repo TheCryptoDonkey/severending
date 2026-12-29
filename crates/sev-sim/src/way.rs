@@ -321,54 +321,59 @@ impl Sim {
 
     /// How many ticks longer than usual an attack that has just begun winds up, for the latest of those it can reach.
     pub(crate) fn winds_up_longer(&mut self, i: usize, wind: f32) -> u32 {
-        self.extra[i].wound = Wound { at: self.world.tick, wind, ..Wound::default() };
+        let p = &self.world.pieces[i];
+        let Mind::WindUp { attack, .. } = p.mind else { return 0 };
+        let short = attack == AttackKind::AnkleGrab || attack == AttackKind::Trip && p.shape == Shape::Sleeve;
+        let mut wound = Wound { at: self.world.tick, wind: ticks(wind), short, ..Wound::default() };
+        self.extra[i].wound = wound;
         if self.late.iter().chain(&self.all_late).all(|&late| late == 0) && self.sight.iter().all(Option::is_none) {
             return 0;
         }
-        let Mind::WindUp { attack, .. } = self.world.pieces[i].mind else { return 0 };
         let reached = self.reached(i);
         let who = (0..MAX_PLAYERS).filter(|k| reached >> k & 1 == 1);
-        let short = matches!(attack, AttackKind::AnkleGrab) || attack == AttackKind::Trip && self.world.pieces[i].shape == Shape::Sleeve;
         let more = match self.pace {
-            Pace::FlatShort if short => who.map(|k| (self.all_late[k] as u32).min(NEED_MOST)).max(),
-            Pace::Flat | Pace::FlatShort => who.map(|k| self.late[k] as u32).max(),
-            Pace::Missing | Pace::Proven | Pace::ProvenUrgent => {
-                let (mut more, mut unseen) = (0, 0);
-                for (k, sight) in who.filter_map(|k| Some((k, self.sight[k]?))) {
-                    more = more.max(missing(sight.late as u32, wind));
-                    unseen |= 1 << k;
-                }
-                if self.pace != Pace::Missing {
-                    self.extra[i].wound.unseen = unseen;
-                }
-                Some(more)
+            Pace::FlatShort(most) if short => who.map(|k| (self.all_late[k] as u32).min(most)).max(),
+            Pace::Flat | Pace::FlatShort(_) => who.map(|k| self.late[k] as u32).max(),
+            Pace::Needed(waits) => {
+                let seen = who.filter_map(|k| Some((k, self.sight[k]?)));
+                seen.map(|(k, sight)| {
+                    wound.unseen |= 1 << k;
+                    wound.missing(sight.late as u32 + (sight.uneven as u32 * waits.spare).div_ceil(10), &waits)
+                })
+                .max()
             }
         };
-        let more = more.unwrap_or(0);
-        self.extra[i].wound.more = more;
-        more
+        wound.more = more.unwrap_or(0);
+        self.extra[i].wound = wound;
+        wound.more
     }
 
-    /// How long this wind-up is in all, if it has been waiting for somebody to see it: they have to see it this long before it strikes. It only ever grows,
-    /// and by no more than [`NEED_MOST`]. Whoever is out of the fight, or out of touch, is not waited for.
+    /// How long this wind-up is in all, if somebody may still have to see it: they have to see it [`NEED`] ticks before it strikes. It only ever grows, and
+    /// by no more than [`Patience`] allows. Whoever is out of the fight, or out of touch, is not waited for.
     pub(crate) fn waits_for_sight(&mut self, i: usize) -> Option<f32> {
-        let wound = self.extra[i].wound;
-        if wound.unseen == 0 {
+        let Pace::Needed(waits) = self.pace else { return None };
+        let mut wound = self.extra[i].wound;
+        if !waits.until_seen || wound.missing(u32::MAX - NEED, &waits) == 0 || self.sight.iter().all(Option::is_none) {
             return None;
         }
-        let waits = |k: &usize| {
-            let there = self.world.players.get(*k).is_some_and(|s| s.connected && !matches!(s.stance, Stance::Down { .. }));
-            there && self.sight[*k].is_some_and(|s| s.seen < wound.at)
-        };
-        let unseen = (0..MAX_PLAYERS).filter(|k| wound.unseen >> k & 1 == 1).filter(waits).fold(0, |all, k| all | 1 << k);
-        let wound = &mut self.extra[i].wound;
-        wound.unseen = unseen;
-        if unseen != 0 {
-            // In the next tick at the soonest.
-            let late = self.world.tick - wound.at + 1;
-            wound.more = wound.more.max(missing(late, wound.wind));
+        let gone = self.world.tick - wound.at;
+        let near = if waits.comers { self.reached(i) } else { wound.unseen };
+        let mut more = wound.more;
+        for (k, s) in self.world.players.iter().enumerate() {
+            let Some(sight) = self.sight[k].filter(|_| s.connected && !matches!(s.stance, Stance::Down { .. })) else { continue };
+            if sight.seen >= wound.at && wound.saw[k] == 0 {
+                wound.saw[k] = gone;
+            }
+            if near >> k & 1 == 1 {
+                // In the next tick at the soonest.
+                let late = if wound.saw[k] == 0 { gone + 1 } else { wound.saw[k] };
+                more = more.max(wound.missing(late, &waits));
+            }
         }
-        Some(wound.wind + wound.more as f32 * DT)
+        self.lobs.put_off(self.world.pieces[i].id, more - wound.more);
+        wound.more = more;
+        self.extra[i].wound = wound;
+        Some((wound.wind + more) as f32 * DT)
     }
 
     /// A bit per player whom an attack that has just begun can reach: whom it is meant for, and everybody who is no more than a step from where it will
@@ -398,9 +403,12 @@ impl Sim {
     }
 }
 
-/// What a wind-up of `wind` seconds is short of [`NEED`], in ticks, for somebody who sees it `late` ticks late.
-fn missing(late: u32, wind: f32) -> u32 {
-    (late + NEED).saturating_sub(ticks(wind)).min(NEED_MOST)
+impl Wound {
+    /// What it is short of [`NEED`], in ticks, for somebody who sees it `late` ticks late.
+    fn missing(&self, late: u32, patience: &Patience) -> u32 {
+        let most = if self.short { patience.most_short } else { patience.most };
+        (late.min(patience.latest).saturating_add(NEED)).saturating_sub(self.wind).min(most)
+    }
 }
 
 /// The timing of the attacks that run crooked.

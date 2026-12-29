@@ -25,6 +25,7 @@ mod round;
 mod rules;
 mod session;
 mod snapshot;
+mod steady;
 #[cfg(test)]
 mod tests;
 mod wire;

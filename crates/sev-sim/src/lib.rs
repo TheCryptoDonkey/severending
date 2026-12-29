@@ -81,16 +81,22 @@ struct Extra {
     pushed: [Vec2; 2],
     /// Where it last got on with that, and when; or, and then it says so, since when it has been out of reach.
     aside_at: (Vec2, u32, bool),
-    /// The wind-up: when it began, how long it is as a rule, and a bit per player whom it can reach and who has not seen it yet.
+    /// The wind-up, for whoever sees it late.
     wound: Wound,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Wound {
+    /// Its first tick, how many it takes as a rule, and by how many it is longer now.
     at: u32,
-    wind: f32,
+    wind: u32,
     more: u32,
+    /// An ankle grab or a sleeve's trip.
+    short: bool,
+    /// A bit per player whom it could reach as it began and who sees it late.
     unseen: u8,
+    /// How many ticks after its first each of them had seen it. 0: not yet.
+    saw: [u32; MAX_PLAYERS],
 }
 
 /// What the host knows of how a guest sees its world: see [`Sim::set_sight`].
@@ -100,6 +106,8 @@ pub struct Sight {
     pub seen: u32,
     /// How many ticks go by, as a rule, from the first tick of something to the first in which an input of somebody who has seen it is used.
     pub late: u8,
+    /// How much later than that it often is.
+    pub uneven: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -318,14 +326,6 @@ impl Sim {
 
     pub fn set_pace(&mut self, pace: tune::Pace) {
         self.pace = pace;
-    }
-
-    /// A bit per player who should hear of what began in the last tick without waiting for the next snapshot that is due.
-    pub fn urgent(&self) -> u8 {
-        if self.pace != tune::Pace::ProvenUrgent {
-            return 0;
-        }
-        self.extra.iter().filter(|e| e.wound.at == self.world.tick).fold(0, |all, e| all | e.wound.unseen)
     }
 
     /// Advance one tick. `inputs[i]` is player `i`; missing entries mean no input.

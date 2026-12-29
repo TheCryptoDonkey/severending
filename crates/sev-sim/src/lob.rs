@@ -110,6 +110,13 @@ impl Lobs {
         self.spots().find(|s| s.0 == piece).map(|s| (s.1.at, s.1.lands))
     }
 
+    /// This Lobber goes on winding up for so many ticks longer: what it throws comes down as much later.
+    pub fn put_off(&mut self, lobber: PieceId, by: u32) {
+        if let Some(spot) = self.slots.iter_mut().flatten().find(|l| l.lobber == lobber).and_then(|l| l.spot.as_mut()) {
+            spot.lands += by;
+        }
+    }
+
     /// The middles of all of them.
     pub fn circles(&self) -> impl Iterator<Item = Vec2> + '_ {
         self.spots().map(|s| s.1.at)

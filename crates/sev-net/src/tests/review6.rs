@@ -781,9 +781,6 @@ impl Run for Written {
     fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
         self.0.set_sight(player, late, sight);
     }
-    fn urgent(&self) -> u8 {
-        self.0.urgent()
-    }
 }
 
 const WRITTEN: Rules = Rules {

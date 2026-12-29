@@ -6,8 +6,10 @@
 //! `SEV_NET_SEEDS=60 cargo test --release -p sev-net fair:: -- --nocapture --test-threads=1` prints the tables.
 
 use super::*;
+use crate::eyes::Eyes;
+use crate::late::Late;
 use sev_sim::bot::Bot;
-use sev_sim::tune::{LATE_MOST, NEED_MOST};
+use sev_sim::tune::{Patience, LATE_MOST, NEED};
 use sev_sim::TICK_HZ;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -15,13 +17,45 @@ use std::sync::Mutex;
 /// Seconds from the first picture of an attack to the thumb going down: what `docs/network-fairness.md` asks for.
 const ANSWER: f64 = 0.330;
 
-const PACES: [(Pace, &str); 5] = [
-    (Pace::Flat, "released: flat, 12 at most"),
-    (Pace::FlatShort, "flat, 17 for grab and trip"),
-    (Pace::Missing, "what is missing, by the mean"),
-    (Pace::Proven, "what is missing, until seen"),
-    (Pace::ProvenUrgent, "the same, snapshot at once"),
-];
+/// The rules that are compared: the released one first. `SEV_RULES` names others instead, apart by spaces: `flat`, or `most,most_short,latest` and then any
+/// of `m` for going by the mean alone, `c` for whoever comes near later, `j5` for five tenths of the unevenness.
+fn rules() -> Vec<(Pace, String)> {
+    let names = std::env::var("SEV_RULES");
+    let names = names.as_deref().unwrap_or("flat 17,17,99 17,24,26,c,j5");
+    names
+        .split_whitespace()
+        .map(|n| (rule(n), n.to_string()))
+        .collect()
+}
+
+fn rule(name: &str) -> Pace {
+    if name == "flat" {
+        return Pace::Flat;
+    }
+    let mut parts = name.split(',');
+    let mut number = || {
+        parts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("three numbers")
+    };
+    let (most, most_short, latest) = (number(), number(), number());
+    let mut waits = Patience {
+        most,
+        most_short,
+        latest,
+        ..Pace::FIRST
+    };
+    for part in parts {
+        match part.split_at(1) {
+            ("m", _) => waits.until_seen = false,
+            ("c", _) => waits.comers = true,
+            ("j", n) => waits.spare = n.parse().expect("a number"),
+            _ => panic!("no such rule: {name}"),
+        }
+    }
+    Pace::Needed(waits)
+}
 
 const fn internet(name: &'static str, way: f64, jitter: f64, loss: f64) -> Radio {
     Radio {
@@ -33,8 +67,7 @@ const fn internet(name: &'static str, way: f64, jitter: f64, loss: f64) -> Radio
             twice: 0.0,
             rate: 0.0,
         },
-        carrier: Carrier::Wifi,
-        pieces: 0,
+        ..GOOD_WIFI
     }
 }
 
@@ -42,9 +75,42 @@ const NET_80: Radio = internet("internet, 80 ms round trip", 0.04, 0.01, 0.005);
 const NET_150: Radio = internet("internet, 150 ms", 0.075, 0.02, 0.01);
 const NET_220: Radio = internet("internet, 220 ms", 0.11, 0.03, 0.02);
 const NET_300: Radio = internet("internet, 300 ms", 0.15, 0.04, 0.02);
+/// Of 100 ms more one way than the other the host knows nothing: all it can tell is how long both take.
+const SLOW_UP: Radio = Radio {
+    name: "internet, 150 ms, 125 of them to the host",
+    twist: Twist {
+        uphill: 0.1,
+        ..NET_150.twist
+    },
+    ..NET_150
+};
+const SLOW_DOWN: Radio = Radio {
+    name: "internet, 150 ms, 125 of them to the partner",
+    twist: Twist {
+        uphill: -0.1,
+        ..NET_150.twist
+    },
+    ..NET_150
+};
+/// One packet in fifty is the first of a tenth of a second that is lost.
+const GAPPY: Radio = Radio {
+    name: "internet, 80 ms, with gaps of 100 ms",
+    twist: Twist {
+        uphill: 0.0,
+        gaps: (0.02, 0.1),
+    },
+    ..NET_80
+};
 
 /// The rules were tried out on the seeds from 1 and from 1001 on. What is printed is measured on others.
 const FIRST: u64 = 2001;
+
+fn first() -> u64 {
+    std::env::var("SEV_NET_FIRST")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(FIRST)
+}
 
 /// One attack over one link by one rule. Times are in seconds, from the first picture of it to the last moment to set off.
 struct Case {
@@ -76,10 +142,10 @@ fn case(radio: &Radio, who: &Attacker, seed: u64, pace: Pace, fade: f64) -> Case
     assert_eq!(log.wound, Some(plan.tick + 1));
     let wind = |log: &Log| log.struck.unwrap() - log.wound.unwrap();
     let more = wind(log).checked_sub(wind(&alone)).expect("never shorter");
-    let most = if pace == Pace::Flat {
-        LATE_MOST as u32
-    } else {
-        NEED_MOST
+    let most = match pace {
+        Pace::Needed(w) => w.most.max(w.most_short),
+        Pace::FlatShort(most) => most,
+        Pace::Flat => LATE_MOST as u32,
     };
     assert!(more <= most, "{}: {more} ticks", what());
     let ways = WAYS.into_iter().filter(|w| w.is_one(&plan));
@@ -136,15 +202,16 @@ struct Row {
     kinds: Vec<usize>,
 }
 
-/// Every rule over these links, each with a fade as long as that. By link and by rule, in the order of [`PACES`].
+/// Every rule over these links, each with a fade as long as that. By link and by rule, in the order of [`rules`].
 fn compare(links: &[(Radio, f64)]) -> Vec<Vec<Row>> {
-    let seeds = seeds(FIRST);
+    let seeds = seeds(first());
     let raw = std::env::var("SEV_WARNING_RAW").is_ok();
+    let rules = rules();
     let mut jobs = Vec::new();
     for link in links {
-        for (pace, _) in PACES {
+        for (pace, _) in &rules {
             for who in &ATTACKERS {
-                jobs.extend(seeds.clone().map(|seed| (link, pace, who, seed)));
+                jobs.extend(seeds.clone().map(|seed| (link, *pace, who, seed)));
             }
         }
     }
@@ -170,7 +237,7 @@ fn compare(links: &[(Radio, f64)]) -> Vec<Vec<Row>> {
         columns.extend(ATTACKERS.iter().map(|who| who.name));
         head(&columns);
         let mut of_link = Vec::new();
-        for (pace, rule) in PACES {
+        for (pace, rule) in &rules {
             let all = cases.next().unwrap();
             // Where the host itself has no time for it, a partner is owed none.
             let share = |some: &[Case]| {
@@ -218,19 +285,17 @@ fn compare(links: &[(Radio, f64)]) -> Vec<Vec<Row>> {
     rows
 }
 
-/// Where a rule comes among [`PACES`].
-fn at(pace: Pace) -> usize {
-    PACES.iter().position(|p| p.0 == pace).unwrap()
-}
-
-/// Waiting until it is seen is no less fair than the released rule, and winds up less on average. Nor does an average hide an attack that is worse for
-/// it: of none of them does it lose more than one in twenty.
+/// Waiting until it is seen is no less fair than the released rule. It winds up less on average wherever that one leaves enough time, and by less than
+/// two ticks more where it does not. Nor does an average hide an attack that is worse for it: of none of them does it lose more than one in twenty.
 fn holds(rows: &[Vec<Row>]) {
-    let few = (seeds(FIRST).count() / 20).max(1);
+    let few = (seeds(first()).count() / 20).max(1);
     for (n, row) in rows.iter().enumerate() {
-        let (now, new) = (&row[at(Pace::Flat)], &row[at(Pace::Proven)]);
+        let (now, Some(new)) = (&row[0], row.last()) else {
+            continue;
+        };
         assert!(new.fair >= now.fair, "link {n}: {} of 100", new.fair);
-        assert!(new.more < now.more, "link {n}: {} ticks", new.more);
+        let most = now.more + if now.fair < 95.0 { 2.0 } else { 0.0 };
+        assert!(new.more < most, "link {n}: {} ticks", new.more);
         for (who, (now, new)) in ATTACKERS.iter().zip(now.kinds.iter().zip(&new.kinds)) {
             assert!(new + few >= *now, "link {n}, {}: {new}, {now}", who.name);
         }
@@ -249,6 +314,12 @@ fn fair_over_links_like_the_internets() {
     holds(&compare(
         &[NET_80, NET_150, NET_220, NET_300].map(|r| (r, 0.0)),
     ));
+}
+
+/// Uneven in ways that a mean hides.
+#[test]
+fn fair_over_lopsided_links() {
+    holds(&compare(&[SLOW_UP, SLOW_DOWN, GAPPY].map(|r| (r, 0.0))));
 }
 
 /// A link that is good but for a moment.
@@ -271,7 +342,7 @@ fn what_it_takes_to_get_away() {
     ]);
     for who in ATTACKERS.iter().chain(&HOST_ONLY) {
         let mut wind = 0;
-        let before = seeds(FIRST).filter_map(|seed| {
+        let before = seeds(first()).filter_map(|seed| {
             let plan = Plan::new(who, seed, 0);
             let alone = played(&plan, None);
             wind = alone.struck? - alone.wound?;
@@ -284,15 +355,83 @@ fn what_it_takes_to_get_away() {
     }
 }
 
-/// How many attacks there were in one night and by how many ticks they were longer in all: on the player who is late, and on the three others.
+/// What a phone confirms, tick by tick.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Habit {
+    /// Everything, so many ticks after it left.
+    Honest(u32),
+    /// Nothing any more.
+    Silent,
+    /// These all see what an honest one eight ticks late sees, and say something else. Everything 50 ticks late.
+    AlwaysLate,
+    /// Nothing from an ankle grab or a sleeve's trip that can reach it, until it is over.
+    HidesShort,
+    /// Nothing from any attack that can reach it, until it is over.
+    HidesAll,
+    /// Nothing for as long as it is believed to be there, then everything at once, and so on.
+    Hovers,
+    /// Nothing for a second, then everything for a second, and so on.
+    ComesAndGoes,
+}
+
+/// How late a cheat really is.
+const REALLY: u32 = 8;
+
+impl Habit {
+    /// How many ticks late its player really sees things.
+    fn late(self) -> u32 {
+        match self {
+            Habit::Honest(late) => late,
+            Habit::Silent => 30,
+            _ => REALLY,
+        }
+    }
+
+    /// The newest snapshot, of one every second tick, that the host is sure of before this tick. `said` is what it was sure of before.
+    fn says(self, tick: u32, said: Option<u32>, world: &World, me: usize) -> Option<u32> {
+        let by = |late: u32| tick.checked_sub(late).map(|t| t / 2 * 2);
+        let has = by(self.late());
+        let hides = |short: bool| {
+            world.pieces.iter().any(|p| {
+                let (Mind::WindUp { attack, .. } | Mind::Strike { attack, .. }) = p.mind else {
+                    return false;
+                };
+                let is_short = attack == AttackKind::AnkleGrab
+                    || attack == AttackKind::Trip && p.shape == Shape::Sleeve;
+                let near = p.pos.distance(world.players[me].pos) < 2.5;
+                (is_short || !short) && (p.target as usize == me || near)
+            })
+        };
+        let keeps = match self {
+            Habit::Honest(_) => false,
+            Habit::Silent => return None,
+            Habit::AlwaysLate => return by(50),
+            Habit::HidesShort => hides(true),
+            Habit::HidesAll => hides(false),
+            Habit::Hovers => said.is_some_and(|s| tick - s < 36),
+            Habit::ComesAndGoes => tick / 60 % 2 == 1,
+        };
+        if keeps && said.is_some() {
+            said
+        } else {
+            has
+        }
+    }
+}
+
+/// How many attacks there were in one night and by how many ticks they were longer in all: on the player who is late, and on the three others. And how
+/// many blows landed on the one and on the others, and how many of those came sooner than [`NEED`] ticks after whom they hit could answer them.
 #[derive(Default)]
 struct Cost {
     on: [(u32, u32); 2],
+    /// The same of ankle grabs and sleeves' trips alone.
+    short: [(u32, u32); 2],
+    blows: [(u32, u32); 2],
     unknown: u32,
 }
 
-/// A minute of four thumbs in a crowd. One plays on the host, two are `near` ticks late and one is `late`, or silent if that is `None`.
-fn night(seed: u64, pace: Pace, near: u32, late: Option<u32>, usual: &Usual) -> Cost {
+/// A minute of four thumbs in a crowd. One plays on the host, two are `near` ticks late and one has a phone like that.
+fn night(seed: u64, pace: Pace, near: u32, phone: Habit, usual: &Usual) -> Cost {
     let mut sim = Sim::new(RunConfig {
         seed,
         players: 4,
@@ -300,33 +439,51 @@ fn night(seed: u64, pace: Pace, near: u32, late: Option<u32>, usual: &Usual) -> 
     });
     sim.set_pace(pace);
     let mut thumbs: Vec<_> = (0..4).map(|k| Bot::new(k, seed + k as u64, 3)).collect();
+    let phones = [Habit::Honest(near), Habit::Honest(near), phone];
+    let mut minds: [(Late, Eyes, Option<u32>); 3] = Default::default();
     let mut cost = Cost::default();
-    let mut wound: std::collections::BTreeMap<PieceId, (u32, u8)> = Default::default();
+    let mut wound: std::collections::BTreeMap<PieceId, (u32, u32, u8)> = Default::default();
+    let mut began: std::collections::BTreeMap<PieceId, u32> = Default::default();
     for _ in 0..60 * TICK_HZ {
         let tick = sim.world().tick + 1;
-        for (k, late) in [(1, Some(near)), (2, Some(near)), (3, late)] {
-            // Snapshots leave every second tick. Whoever is silent has been for long: the released rule takes them to be as late as it takes anybody.
-            let seen = late.and_then(|l| tick.checked_sub(l)).map(|s| s / 2 * 2);
-            let sight = seen.zip(late).map(|(seen, late)| Sight {
-                seen,
-                late: late as u8,
-            });
-            let late = late.unwrap_or(30) as u8;
-            sim.set_late(k, late);
-            sim.set_sight(k, late, sight);
+        for (k, (phone, (late, eyes, said))) in phones.iter().zip(&mut minds).enumerate() {
+            *said = phone.says(tick, *said, sim.world(), k + 1);
+            // Whoever is silent has been for long: the released rule takes them to be as late as it takes anybody.
+            let all = match phone {
+                Habit::Silent => 30,
+                _ => late.all(*said, tick),
+            };
+            sim.set_late(k + 1, all);
+            sim.set_sight(k + 1, all, eyes.next(*said, tick));
         }
         let inputs: Vec<_> = thumbs.iter_mut().map(|b| b.input(sim.world())).collect();
         for p in &mut sim.world_mut().players {
             p.balance = p.balance.max(2);
         }
         sim.step(&inputs);
+        for e in sim.events() {
+            let (Event::Hurt { player, piece, .. } | Event::Tripped { player, piece }) = *e else {
+                continue;
+            };
+            let late = match player {
+                0 => 0,
+                k => phones[k as usize - 1].late(),
+            };
+            let Some(began) = began.get(&piece) else {
+                continue;
+            };
+            let blows = &mut cost.blows[(player != 3) as usize];
+            (blows.0, blows.1) = (blows.0 + 1, blows.1 + (tick < began + late + NEED) as u32);
+        }
         for p in &sim.world().pieces {
             match p.mind {
-                Mind::WindUp { total, .. } => {
-                    wound.insert(p.id, ((total * TICK_HZ as f32).round() as u32, p.target));
+                Mind::WindUp { t, total, .. } => {
+                    let all = (total * TICK_HZ as f32).round() as u32;
+                    wound.insert(p.id, (tick, all, p.target));
+                    began.insert(p.id, tick - (t * TICK_HZ as f32).round() as u32);
                 }
                 Mind::Strike { attack, t: 0.0, .. } => {
-                    let Some((took, target)) = wound.remove(&p.id) else {
+                    let Some((_, took, target)) = wound.remove(&p.id) else {
                         continue;
                     };
                     let kind = format!("{:?}", (attack, p.kind, p.shape));
@@ -334,8 +491,13 @@ fn night(seed: u64, pace: Pace, near: u32, late: Option<u32>, usual: &Usual) -> 
                         cost.unknown += 1;
                         continue;
                     };
-                    let on = &mut cost.on[(target != 3) as usize];
-                    (on.0, on.1) = (on.0 + 1, on.1 + took - *usual as u32);
+                    let (more, who) = (took - *usual as u32, (target != 3) as usize);
+                    let on = &mut cost.on[who];
+                    (on.0, on.1) = (on.0 + 1, on.1 + more);
+                    if *usual == 27 {
+                        let on = &mut cost.short[who];
+                        (on.0, on.1) = (on.0 + 1, on.1 + more);
+                    }
                 }
                 _ => {
                     wound.remove(&p.id);
@@ -346,47 +508,83 @@ fn night(seed: u64, pace: Pace, near: u32, late: Option<u32>, usual: &Usual) -> 
     cost
 }
 
+/// The nights of every rule with such phones, and a table of them. What the others pay by each rule, in ticks an attack.
+fn nights(near: u32, phone: Habit, usual: &Usual) -> Vec<f64> {
+    head(&[
+        "Rule",
+        "Attacks on that one: longer by, ticks",
+        "of these grabs and trips",
+        "On the others",
+        "of these grabs and trips",
+        "Blows too soon, of 100: on that one",
+        "on the others",
+    ]);
+    let (rules, seeds) = (rules(), seeds(first()));
+    let jobs: Vec<_> = rules
+        .iter()
+        .flat_map(|p| seeds.clone().map(move |seed| (p.0, seed)))
+        .collect();
+    let all = spread_out(&jobs, |(pace, seed)| {
+        night(*seed, *pace, near, phone, usual)
+    });
+    let mut others = Vec::new();
+    for (some, (_, rule)) in all.chunks(seeds.count()).zip(&rules) {
+        let sum = |of: &dyn Fn(&Cost) -> (u32, u32)| {
+            let all = some.iter().map(of);
+            all.fold((0, 0), |a, c| (a.0 + c.0, a.1 + c.1))
+        };
+        let mean = |(n, more): (u32, u32)| format!("{:.1} ({n})", more as f64 / n.max(1) as f64);
+        let share = |(n, soon): (u32, u32)| {
+            format!("{:.1} ({n})", hundredth(soon as usize, n.max(1) as usize))
+        };
+        let (on, rest) = (sum(&|c| c.on[0]), sum(&|c| c.on[1]));
+        let unknown: u32 = some.iter().map(|c| c.unknown).sum();
+        assert!(
+            unknown * 20 < on.0 + rest.0,
+            "{unknown} of a kind not known"
+        );
+        println!(
+            "| {rule} | {} | {} | {} | {} | {} | {} |",
+            mean(on),
+            mean(sum(&|c| c.short[0])),
+            mean(rest),
+            mean(sum(&|c| c.short[1])),
+            share(sum(&|c| c.blows[0])),
+            share(sum(&|c| c.blows[1])),
+        );
+        others.push(rest.1 as f64 / rest.0 as f64);
+    }
+    others
+}
+
 type Usual = std::collections::BTreeMap<String, i32>;
 
-/// What everybody else pays for one friend on a poor link: by the rules alone, with four in a crowd.
+/// What everybody else pays for one friend on a poor link: by the rules alone, with four in a crowd. At 15 all three are far away.
 #[test]
 fn what_a_poor_link_costs_the_others() {
     let usual = super::super::late::winds();
-    let seeds = seeds(FIRST);
-    for near in [4, 8] {
-        for late in [Some(near), Some(12), Some(17), Some(22), None] {
-            match late {
-                Some(late) => println!("\n## one {late} ticks late, two {near}, one on the host"),
-                None => println!("\n## one silent, two {near} ticks late, one on the host"),
-            }
-            head(&[
-                "Rule",
-                "Attacks on the late one: longer by, ticks",
-                "On the others",
-            ]);
-            let jobs: Vec<_> = PACES
-                .iter()
-                .flat_map(|p| seeds.clone().map(move |seed| (p.0, seed)))
-                .collect();
-            let nights = spread_out(&jobs, |(pace, seed)| {
-                night(*seed, *pace, near, late, &usual)
-            });
-            let mut others = Vec::new();
-            for (some, (_, rule)) in nights.chunks(seeds.clone().count()).zip(PACES) {
-                let mean = |k: usize| {
-                    let all = some
-                        .iter()
-                        .fold((0, 0), |a, c| (a.0 + c.on[k].0, a.1 + c.on[k].1));
-                    (all.1 as f64 / all.0 as f64, all.0)
-                };
-                let ((late, n), (rest, m)) = (mean(0), mean(1));
-                let unknown: u32 = some.iter().map(|c| c.unknown).sum();
-                assert!(unknown * 20 < n + m, "{unknown} of a kind not known");
-                println!("| {rule} | {late:.1} ({n}) | {rest:.1} ({m}) |");
-                others.push(rest);
-            }
-            assert!(others[at(Pace::Proven)] < others[at(Pace::Flat)]);
+    for near in [4, 8, 15] {
+        let lates = [near, 12, 17, 22].into_iter().filter(|l| *l >= near);
+        let phones = lates.map(Habit::Honest).chain([Habit::Silent]);
+        for phone in phones {
+            println!("\n## one {phone:?}, two {near} ticks late, one on the host");
+            let others = nights(near, phone, &usual);
+            assert!(others.last() <= others.first());
         }
+    }
+}
+
+/// What somebody gains who lies about what they have seen, and what that costs the others. An honest phone as late as theirs really is comes first.
+#[test]
+fn what_a_cheat_gains() {
+    use Habit::*;
+    let usual = super::super::late::winds();
+    let honest = [Honest(REALLY), Honest(22)];
+    let cheats = [AlwaysLate, HidesShort, HidesAll, Hovers, ComesAndGoes];
+    for phone in honest.into_iter().chain(cheats) {
+        println!("\n## one {phone:?}, two 4 ticks late, one on the host");
+        let others = nights(4, phone, &usual);
+        assert!(others.last() <= others.first());
     }
 }
 
@@ -403,22 +601,27 @@ fn what_it_looks_like_to_a_partner() {
         (NET_150, 0.0),
         (NET_220, 0.0),
         (NET_300, 0.0),
+        (GAPPY, 0.0),
         (GOOD_WIFI, 0.2),
     ];
-    for pace in [Pace::Flat, Pace::Proven] {
-        println!("\n## {pace:?}");
+    for (pace, rule) in rules() {
+        println!("\n## {rule}");
         head(&[
             "Link",
             "Put off once seen, of 100",
             "By, ticks: median / nine in ten / most",
+            "By more than 3 ticks, of 100",
+            "Nearly stands still for, ticks",
             "Goes back by more than 1 of 100, of 100",
             "most",
             "Struck too soon, of 100",
+            "On the host it grows after its first tick, of 100",
+            "by, ticks",
         ]);
         for (radio, fade) in &links {
             let jobs: Vec<_> = ATTACKERS
                 .iter()
-                .flat_map(|who| seeds(FIRST).map(move |seed| (who, seed)))
+                .flat_map(|who| seeds(first()).map(move |seed| (who, seed)))
                 .collect();
             let seen = spread_out(&jobs, |(who, seed)| {
                 let plan = Plan::new(who, *seed, 0);
@@ -429,13 +632,32 @@ fn what_it_looks_like_to_a_partner() {
                 FADE.set(None);
                 PACE.set(sev_sim::tune::PACE);
                 let from = still.shown.unwrap_or(still.looks.len());
-                let (mut first, mut last, mut far) = (None, 0.0, 0.0_f32);
+                // When it was to strike by the picture before, how fast it went at first, and for how many ticks it has gone at less than a third of that.
+                let (mut before, mut fast, mut slow) = (None::<(f64, f64, f32)>, 0.0, 0.0);
+                let (mut off, mut held, mut far) = (0.0, 0.0_f64, 0.0_f32);
                 let (mut back, mut struck, mut soon) = (0.0_f32, false, false);
                 for look in &still.looks[from..] {
                     match look.attacker.as_ref().map(|p| p.mind) {
                         Some(Mind::WindUp { t, total, .. }) => {
-                            first.get_or_insert(total);
-                            last = total;
+                            let due = look.time + (total - t) as f64;
+                            if let Some((time, was_due, share)) = before {
+                                // What the phone's own clock is put right by is less.
+                                let later = (due - was_due) * TICK_HZ as f64;
+                                off += if later > 0.5 { later } else { 0.0 };
+                                let ran = look.time - time;
+                                let speed = (t / total - share) as f64 / ran;
+                                if fast == 0.0 {
+                                    fast = speed;
+                                }
+                                let is_slow = speed < fast / 3.0;
+                                slow = if is_slow {
+                                    slow + ran * TICK_HZ as f64
+                                } else {
+                                    0.0
+                                };
+                                held = held.max(slow);
+                            }
+                            before = Some((look.time, due, t / total));
                             back = back.max(far - t / total);
                             far = far.max(t / total);
                             soon |= struck;
@@ -445,14 +667,20 @@ fn what_it_looks_like_to_a_partner() {
                         _ => {}
                     }
                 }
-                let off = first.map_or(0.0, |f| ((last - f) / DT).round());
-                (off as f64, back as f64 * 100.0, soon)
+                let long = |tick: u32| match still.log.piece(tick).mind {
+                    Mind::WindUp { total, .. } => (total / DT).round() as f64,
+                    _ => 0.0,
+                };
+                let (wound, struck) = (still.log.wound.unwrap(), still.log.struck.unwrap());
+                let grown = long(struck - 1) - long(wound);
+                (off.round(), back as f64 * 100.0, soon, grown, held)
             });
             let put_off = seen.iter().filter(|s| s.0 > 0.0).count();
             let back = seen.iter().map(|s| s.1).fold(0.0, f64::max);
             let often = seen.iter().filter(|s| s.1 > 1.0).count();
+            assert_eq!(often, 0, "{rule}, {}: it goes back", radio.name);
             println!(
-                "| {}{} | {:.0} | {} | {:.1} | {back:.1} | {:.1} |",
+                "| {}{} | {:.0} | {} | {:.0} | {} | {:.1} | {back:.1} | {:.1} | {:.0} | {} |",
                 radio.name,
                 if *fade > 0.0 {
                     ", 200 ms without a word"
@@ -461,8 +689,12 @@ fn what_it_looks_like_to_a_partner() {
                 },
                 hundredth(put_off, seen.len()),
                 cell(spread(seen.iter().map(|s| s.0)), 0),
+                hundredth(seen.iter().filter(|s| s.0 > 3.0).count(), seen.len()),
+                cell(spread(seen.iter().map(|s| s.4)), 0),
                 hundredth(often, seen.len()),
                 hundredth(seen.iter().filter(|s| s.2).count(), seen.len()),
+                hundredth(seen.iter().filter(|s| s.3 > 0.0).count(), seen.len()),
+                cell(spread(seen.iter().map(|s| s.3)), 0),
             );
         }
     }

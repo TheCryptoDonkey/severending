@@ -456,9 +456,6 @@ impl Run for Stage {
     fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
         self.sim.set_sight(player as usize, late, sight);
     }
-    fn urgent(&self) -> u8 {
-        self.sim.urgent()
-    }
 }
 
 /// These stalls lie across their gaps and stay there.
@@ -566,6 +563,7 @@ struct Radio {
     weather: Weather,
     carrier: Carrier,
     pieces: usize,
+    twist: Twist,
 }
 
 const GOOD_WIFI: Radio = Radio {
@@ -573,6 +571,10 @@ const GOOD_WIFI: Radio = Radio {
     weather: CALM,
     carrier: Carrier::Wifi,
     pieces: 0,
+    twist: Twist {
+        uphill: 0.0,
+        gaps: (0.0, 0.0),
+    },
 };
 const BAD_WIFI: Radio = Radio {
     name: "bad Wi-Fi",
@@ -671,6 +673,7 @@ fn phones(radio: &Radio, plan: &Plan) -> Duo {
         ..*plan
     }));
     let wire = Wire::new(plan.seed, radio.weather);
+    wire.net().twist = radio.twist;
     let host = Session::host_with(
         guest("Heron", 3),
         RunConfig {

@@ -441,14 +441,42 @@ pub const LATE_REACH: f32 = 1.5;
 pub enum Pace {
     /// By as much as they see it late, whatever the attack: [`LATE_MOST`] at the most, settled in its first tick.
     Flat,
-    /// The same, but up to [`NEED_MOST`] for an ankle grab and a sleeve's trip. Only there to compare with.
-    FlatShort,
-    /// Only by as much as is missing from [`NEED`], going by how late they usually see things.
-    Missing,
-    /// The same, and while they have not yet seen this very attack it goes on waiting for them.
-    Proven,
-    /// The same, and a snapshot leaves for them in the first tick of the wind-up. Only there to compare with.
-    ProvenUrgent,
+    /// The same, but up to so many for an ankle grab and a sleeve's trip. Only there to compare with.
+    FlatShort(u32),
+    /// Only by as much as is missing from [`NEED`].
+    Needed(Patience),
+}
+
+/// What an attack waits for, and for how long. All in ticks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Patience {
+    /// The most that is added to an attack.
+    pub most: u32,
+    /// The most that is added to an ankle grab or a sleeve's trip, which wind up for less time than any other.
+    pub most_short: u32,
+    /// Nobody is taken to see an attack later than this, whatever their phone says. An attack that leaves even them enough time is never longer.
+    pub latest: u32,
+    /// While somebody has not yet seen this very attack, it goes on waiting for them. Otherwise it only goes by how late they usually are.
+    pub until_seen: bool,
+    /// So is whoever comes within its reach only once it has begun.
+    pub comers: bool,
+    /// It begins with so many tenths of how much later than usual they often see things.
+    pub spare: u32,
+}
+
+impl Pace {
+    /// What is proposed. 17 at the most as before, and 24 for a grab and a sleeve's trip alone. Counting nobody as later than 26 costs no link its fairness
+    /// and leaves a cheat less to gain; half of the unevenness to spare settles most waits before the attack is first seen.
+    pub const PROPOSED: Patience = Patience { most_short: 24, latest: 26, comers: true, spare: 5, ..Pace::FIRST };
+    /// What was proposed first: up to 17 for any attack, however late somebody claims to see it.
+    pub const FIRST: Patience = Patience {
+        most: 17,
+        most_short: 17,
+        latest: u32::MAX,
+        until_seen: true,
+        comers: false,
+        spare: 0,
+    };
 }
 
 /// What a run begins with.
@@ -456,8 +484,6 @@ pub const PACE: Pace = Pace::Flat;
 /// Ticks from the first in which the host uses an input of somebody who has seen the attack to the strike: 19.8 are the 330 ms to answer it, 3 go by until
 /// a jump is high enough, one until their screen shows it, and one because a thumb goes down between two ticks.
 pub const NEED: u32 = 25;
-/// The most ticks that are added for that.
-pub const NEED_MOST: u32 = 17;
 
 // Pairs of legs come apart, and a Sprinter's loose legs run crooked. ★ is a first guess: it may be changed once it is measured.
 /// A crooked charge is off by up to this much to either side, and never tracks anybody.
