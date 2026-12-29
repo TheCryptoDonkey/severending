@@ -7,6 +7,9 @@ the fingers have a go. Last five minutes together, until the temple bell.
 Android (arm64, Android 8 or later; Bluetooth play needs Android 10), played in landscape. No accounts, no internet, no
 adverts: up to four phones find each other over the same Wi-Fi or a hotspot, or two over Bluetooth.
 
+[Multiplayer fairness for contributors](docs/network-fairness.md) explains the warning and dodge problem and
+how to reproduce it offline. The experiment runs separately from the game.
+
 ## Playing
 
 | Left thumb | Right thumb |
