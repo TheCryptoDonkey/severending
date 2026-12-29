@@ -9,6 +9,7 @@ pub mod geom;
 mod home;
 mod hug;
 mod jam;
+mod lob;
 mod mend;
 pub mod mind;
 pub mod nav;
@@ -27,6 +28,7 @@ mod way;
 
 pub use arena::{Arena, Ground};
 pub use bodies::{Body, Weight};
+pub use lob::{air_ticks, arc};
 pub use ram::{ram_clear, ram_of, slam_of, Ram, SlamRing};
 pub use types::*;
 pub use way::{charge_of, charge_path, Charge, ChargePath, WAY_POINTS};
@@ -69,6 +71,8 @@ struct Extra {
     /// The last run that it was in the way of, by whom and when it began; and when it was last flung.
     flung_by: (PieceId, u32),
     flung_at: u32,
+    /// When a Lobber last threw something, 0 if it never has.
+    threw_at: u32,
     /// How far it has yet to go aside for somebody who has rolled into it, or kicked it; and how far they push it in this tick.
     goes_aside: Vec2,
     sent_aside: Vec2,
@@ -138,6 +142,8 @@ pub struct Sim {
     jam: jam::Jam,
     /// Huggers and what they are fetching or carrying.
     hugs: hug::Hugs,
+    /// Lobbers, what they are after or hold, and what is in the air.
+    lobs: lob::Lobs,
     hash: nav::Hash,
     snag_wait: [f32; MAX_PLAYERS],
     /// Until the next bump into somebody is told, and the next kick of something small.
@@ -194,6 +200,8 @@ impl Sim {
         jam.way = grid.field();
         let mut hugs = hug::Hugs::default();
         hugs.fields.iter_mut().for_each(|f| *f = grid.field());
+        let mut lobs = lob::Lobs::default();
+        lobs.fields.iter_mut().for_each(|f| *f = grid.field());
         let mut director = director::Director::default();
         director.round_way = grid.field();
         let swing = || SwingLog { hit: Vec::with_capacity(tune::CEILING + 1), ..Default::default() };
@@ -219,6 +227,7 @@ impl Sim {
             shoved: Default::default(),
             jam,
             hugs,
+            lobs,
             fields: std::array::from_fn(|_| grid.field()),
             nav: grid,
             hash: nav::Hash::for_so_many(tune::CEILING + 1),
@@ -322,6 +331,7 @@ impl Sim {
     /// Advance one tick. `inputs[i]` is player `i`; missing entries mean no input.
     pub fn step(&mut self, inputs: &[PlayerInput]) {
         self.advance(inputs);
+        self.rub_out_circles();
         self.mark_homeward();
         self.announce();
     }
@@ -348,6 +358,7 @@ impl Sim {
         self.step_homes();
         self.step_mends();
         self.step_hugs();
+        self.step_lobs();
         self.step_jam();
         self.think();
         self.separate();
@@ -357,6 +368,7 @@ impl Sim {
         self.stand_apart();
         let mut hurt = [false; MAX_PLAYERS];
         self.resolve_hits(&mut hurt);
+        self.come_down(&mut hurt);
         self.shield_the_moved(&hurt);
         self.rescue(&hurt);
         if self.check_over() {

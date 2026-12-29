@@ -296,6 +296,10 @@ impl Sim {
         world.circles.clear();
         world.places.clear();
         for (p, extra) in world.pieces.iter().zip(&self.extra) {
+            if let Some((at, lands)) = self.lobs.circle(p.id) {
+                world.circles.push(Circle { piece: p.id, at, radius: THROW_RADIUS, lands });
+                continue;
+            }
             let strikes = match p.mind {
                 Mind::WindUp { t, total, .. } => now + ticks(total - t),
                 Mind::Strike { t, .. } => now - ticks(t),
@@ -375,12 +379,14 @@ impl Sim {
         let ground = self.world.ground();
         let line = line_of(p, ground);
         let turns = ram_of(p, ground).is_some_and(|r| !r.stands);
+        // What is thrown hurts where it comes down.
+        let from = self.lobs.meant(p.id).unwrap_or(p.pos);
         let far = |at: Vec2| match (&line, crate::attack_shape(attack, p.kind).1) {
             // Where it will point is not known yet.
             (Some(line), _) if turns => p.pos.distance(at) - RAM.travel - line.half,
             (Some(line), _) => line.path.distance(at) - line.half,
             (None, Footprint::Lane { length: reach, .. } | Footprint::Arc { radius: reach, .. } | Footprint::Circle { radius: reach }) => {
-                p.pos.distance(at) - reach
+                from.distance(at) - reach
             }
         };
         let players = self.world.players.iter().enumerate();

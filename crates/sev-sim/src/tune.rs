@@ -557,6 +557,35 @@ pub const FLYING: f32 = 1.0;
 pub const RAMMER_FIRST: (f32, f32) = (35.0, 45.0);
 pub const RAMMER_SHARE: f32 = 1.0 / 7.0;
 
+// The Lobber. ★ is a first guess: each may be changed once, when it is measured.
+/// It goes for the nearest arm or hand this near, whole and as a torso with an arm. ★ How long it takes to pick one up, and how soon it has had enough of
+/// going after it.
+pub const LOB_FETCH: (f32, f32) = (9.0, 4.0);
+pub const LOB_PICK: f32 = 0.4;
+pub const LOB_PATIENCE: f32 = 12.0;
+/// ★ The throw: how long it winds up, how long the arm follows through and how long it gets over that, and from how far at the most.
+pub const THROW: Timing = timing(1.2, 0.2, 0.9, 0.0, 9.0);
+/// ★ And from how near. Nearer than this it steps back with its load for so long, and then lets go of it and thinks of nothing but its swat for a while.
+pub const THROW_FROM: f32 = 3.0;
+pub const LOB_BACK: f32 = 2.0;
+pub const LOB_SWATS: f32 = 3.0;
+/// ★ With its load it comes no nearer than this by itself.
+pub const LOB_NEAR: f32 = 6.0;
+/// ★ The circle, how long the way through the air takes, how high it goes, and how long what has come down tumbles.
+pub const THROW_RADIUS: f32 = 0.9;
+pub const THROW_AIR: f32 = 0.7;
+pub const THROW_TOP: f32 = 3.0;
+pub const THROW_LIES: f32 = 0.6;
+/// ★ Nobody who could hold the samurai up is this near them as it winds up, and it throws no more often than this.
+pub const THROW_CLEAR: f32 = 1.5;
+pub const THROW_REST: f32 = 5.0;
+/// ★ By the number of samurai: so many with a load at once, so many on their feet, and so many circles, from the wind-up until what was thrown is down.
+pub const LOBBERS: [usize; MAX_PLAYERS] = [1, 2, 2, 2];
+pub const LOBBERS_MOST: usize = 2;
+/// ★ When the first one comes, and what share of those who come are Lobbers from then on.
+pub const LOBBER_FIRST: (f32, f32) = (60.0, 75.0);
+pub const LOBBER_SHARE: f32 = 1.0 / 8.0;
+
 // Director.
 pub const OPENING_RUN: [f32; 4] = [2.0, 11.0, 22.0, 35.0];
 pub const OPENING_FIXED: [f32; 4] = [1.0, 10.0, 22.0, 35.0];
