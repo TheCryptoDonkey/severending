@@ -77,6 +77,25 @@ struct Extra {
     pushed: [Vec2; 2],
     /// Where it last got on with that, and when; or, and then it says so, since when it has been out of reach.
     aside_at: (Vec2, u32, bool),
+    /// The wind-up: when it began, how long it is as a rule, and a bit per player whom it can reach and who has not seen it yet.
+    wound: Wound,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Wound {
+    at: u32,
+    wind: f32,
+    more: u32,
+    unseen: u8,
+}
+
+/// What the host knows of how a guest sees its world: see [`Sim::set_sight`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sight {
+    /// The newest tick that they had seen when they made the input used now.
+    pub seen: u32,
+    /// How many ticks go by, as a rule, from the first tick of something to the first in which an input of somebody who has seen it is used.
+    pub late: u8,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,6 +147,10 @@ pub struct Sim {
     bodies: Vec<Body>,
     /// How many ticks later than the host each player sees things: see [`Sim::set_late`].
     late: [u8; MAX_PLAYERS],
+    /// The same without a limit, and what is known of what they have seen: see [`Sim::set_sight`].
+    all_late: [u8; MAX_PLAYERS],
+    sight: [Option<Sight>; MAX_PLAYERS],
+    pace: tune::Pace,
     director: director::Director,
     knockdown_tick: Option<u32>,
     last_blow: Option<FinalBlow>,
@@ -204,6 +227,9 @@ impl Sim {
             near: Vec::with_capacity(tune::CEILING + 1),
             bodies: Vec::with_capacity(tune::CEILING + 1),
             late: [0; MAX_PLAYERS],
+            all_late: [0; MAX_PLAYERS],
+            sight: [None; MAX_PLAYERS],
+            pace: tune::PACE,
             director,
             knockdown_tick: None,
             last_blow: None,
@@ -270,6 +296,27 @@ impl Sim {
         if let Some(late) = self.late.get_mut(player) {
             *late = ticks.min(tune::LATE_MOST);
         }
+    }
+
+    /// For the network: `late` as in [`Sim::set_late`], but without a limit, and what `player` had seen when they made the input used in the coming tick.
+    /// `None` for whoever plays on the host, and for a phone that has said nothing new for so long that no wait would help it. To be called before
+    /// every tick. It changes nothing with [`tune::Pace::Flat`].
+    pub fn set_sight(&mut self, player: usize, late: u8, sight: Option<Sight>) {
+        if player < MAX_PLAYERS {
+            (self.all_late[player], self.sight[player]) = (late, sight);
+        }
+    }
+
+    pub fn set_pace(&mut self, pace: tune::Pace) {
+        self.pace = pace;
+    }
+
+    /// A bit per player who should hear of what began in the last tick without waiting for the next snapshot that is due.
+    pub fn urgent(&self) -> u8 {
+        if self.pace != tune::Pace::ProvenUrgent {
+            return 0;
+        }
+        self.extra.iter().filter(|e| e.wound.at == self.world.tick).fold(0, |all, e| all | e.wound.unseen)
     }
 
     /// Advance one tick. `inputs[i]` is player `i`; missing entries mean no input.

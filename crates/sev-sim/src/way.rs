@@ -7,7 +7,7 @@ use crate::geom::{dir, yaw_of};
 use crate::ram::{ram_of, ram_run};
 use crate::tune::*;
 use crate::types::*;
-use crate::Sim;
+use crate::{Sim, Wound};
 use glam::{vec2, Vec2};
 
 /// The most points a way has. One that would bounce more often than that ends there, and so does the run.
@@ -315,14 +315,63 @@ impl Sim {
         }
     }
 
-    /// How many ticks longer than usual an attack that has just begun winds up: as many as those it can reach see it late, the latest of them. It can reach
-    /// whom it is meant for, and everybody who is no more than a step from where it will hurt.
-    pub(crate) fn lateness(&self, i: usize) -> u8 {
-        let p = &self.world.pieces[i];
-        let Mind::WindUp { attack, .. } = p.mind else { return 0 };
-        if self.late.iter().all(|&late| late == 0) {
+    /// How many ticks longer than usual an attack that has just begun winds up, for the latest of those it can reach.
+    pub(crate) fn winds_up_longer(&mut self, i: usize, wind: f32) -> u32 {
+        self.extra[i].wound = Wound { at: self.world.tick, wind, ..Wound::default() };
+        if self.late.iter().chain(&self.all_late).all(|&late| late == 0) && self.sight.iter().all(Option::is_none) {
             return 0;
         }
+        let Mind::WindUp { attack, .. } = self.world.pieces[i].mind else { return 0 };
+        let reached = self.reached(i);
+        let who = (0..MAX_PLAYERS).filter(|k| reached >> k & 1 == 1);
+        let short = matches!(attack, AttackKind::AnkleGrab) || attack == AttackKind::Trip && self.world.pieces[i].shape == Shape::Sleeve;
+        let more = match self.pace {
+            Pace::FlatShort if short => who.map(|k| (self.all_late[k] as u32).min(NEED_MOST)).max(),
+            Pace::Flat | Pace::FlatShort => who.map(|k| self.late[k] as u32).max(),
+            Pace::Missing | Pace::Proven | Pace::ProvenUrgent => {
+                let (mut more, mut unseen) = (0, 0);
+                for (k, sight) in who.filter_map(|k| Some((k, self.sight[k]?))) {
+                    more = more.max(missing(sight.late as u32, wind));
+                    unseen |= 1 << k;
+                }
+                if self.pace != Pace::Missing {
+                    self.extra[i].wound.unseen = unseen;
+                }
+                Some(more)
+            }
+        };
+        let more = more.unwrap_or(0);
+        self.extra[i].wound.more = more;
+        more
+    }
+
+    /// How long this wind-up is in all, if it has been waiting for somebody to see it: they have to see it this long before it strikes. It only ever grows,
+    /// and by no more than [`NEED_MOST`]. Whoever is out of the fight, or out of touch, is not waited for.
+    pub(crate) fn waits_for_sight(&mut self, i: usize) -> Option<f32> {
+        let wound = self.extra[i].wound;
+        if wound.unseen == 0 {
+            return None;
+        }
+        let waits = |k: &usize| {
+            let there = self.world.players.get(*k).is_some_and(|s| s.connected && !matches!(s.stance, Stance::Down { .. }));
+            there && self.sight[*k].is_some_and(|s| s.seen < wound.at)
+        };
+        let unseen = (0..MAX_PLAYERS).filter(|k| wound.unseen >> k & 1 == 1).filter(waits).fold(0, |all, k| all | 1 << k);
+        let wound = &mut self.extra[i].wound;
+        wound.unseen = unseen;
+        if unseen != 0 {
+            // In the next tick at the soonest.
+            let late = self.world.tick - wound.at + 1;
+            wound.more = wound.more.max(missing(late, wound.wind));
+        }
+        Some(wound.wind + wound.more as f32 * DT)
+    }
+
+    /// A bit per player whom an attack that has just begun can reach: whom it is meant for, and everybody who is no more than a step from where it will
+    /// hurt.
+    fn reached(&self, i: usize) -> u8 {
+        let p = &self.world.pieces[i];
+        let Mind::WindUp { attack, .. } = p.mind else { return 0 };
         let ground = self.world.ground();
         let line = line_of(p, ground);
         let turns = ram_of(p, ground).is_some_and(|r| !r.stands);
@@ -334,13 +383,18 @@ impl Sim {
                 p.pos.distance(at) - reach
             }
         };
-        let players = self.world.players.iter().enumerate().zip(&self.late);
-        let in_reach = players.filter(|((k, s), _)| {
+        let players = self.world.players.iter().enumerate();
+        let in_reach = players.filter(|(k, s)| {
             let stands = s.connected && !matches!(s.stance, Stance::Down { .. });
             stands && (*k == p.target as usize || far(s.pos) <= LATE_REACH)
         });
-        in_reach.map(|(_, &late)| late).max().unwrap_or(0)
+        in_reach.fold(0, |all, (k, _)| all | 1 << k)
     }
+}
+
+/// What a wind-up of `wind` seconds is short of [`NEED`], in ticks, for somebody who sees it `late` ticks late.
+fn missing(late: u32, wind: f32) -> u32 {
+    (late + NEED).saturating_sub(ticks(wind)).min(NEED_MOST)
 }
 
 /// The timing of the attacks that run crooked.

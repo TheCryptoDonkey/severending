@@ -15,7 +15,7 @@ use sev_sim::cut::shape_of;
 use sev_sim::tune::{DASH_SPEED, DASH_TIME};
 use sev_sim::{
     Action, AttackKind, Event, FinalBlow, Mind, Parts, Piece, PieceId, PlayerInput, RunConfig,
-    Scenario, Shape, Sim, Stall, Stance, Swing, Way, World, ZombieKind, DT, MAX_PLAYERS,
+    Scenario, Shape, Sight, Sim, Stall, Stance, Swing, Way, World, ZombieKind, DT, MAX_PLAYERS,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -676,6 +676,12 @@ impl Run for Watched {
     fn set_late(&mut self, player: u8, ticks: u8) {
         script(|s| s.late[player as usize] = ticks);
         self.0.set_late(player as usize, ticks);
+    }
+    fn set_sight(&mut self, player: u8, late: u8, sight: Option<Sight>) {
+        self.0.set_sight(player as usize, late, sight);
+    }
+    fn urgent(&self) -> u8 {
+        self.0.urgent()
     }
     fn set_here(&mut self, player: u8, here: bool) {
         script(|s| s.here.push((self.0.world().tick, player, here)));

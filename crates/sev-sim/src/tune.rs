@@ -436,6 +436,29 @@ pub const LATE_MOST: u8 = 12;
 /// ★ It counts for whoever is no further than this from where the attack will hurt.
 pub const LATE_REACH: f32 = 1.5;
 
+/// How much longer an attack winds up for whoever sees it late. See `docs/network-fairness-need.md`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pace {
+    /// By as much as they see it late, whatever the attack: [`LATE_MOST`] at the most, settled in its first tick.
+    Flat,
+    /// The same, but up to [`NEED_MOST`] for an ankle grab and a sleeve's trip. Only there to compare with.
+    FlatShort,
+    /// Only by as much as is missing from [`NEED`], going by how late they usually see things.
+    Missing,
+    /// The same, and while they have not yet seen this very attack it goes on waiting for them.
+    Proven,
+    /// The same, and a snapshot leaves for them in the first tick of the wind-up. Only there to compare with.
+    ProvenUrgent,
+}
+
+/// What a run begins with.
+pub const PACE: Pace = Pace::Flat;
+/// Ticks from the first in which the host uses an input of somebody who has seen the attack to the strike: 19.8 are the 330 ms to answer it, 3 go by until
+/// a jump is high enough, one until their screen shows it, and one because a thumb goes down between two ticks.
+pub const NEED: u32 = 25;
+/// The most ticks that are added for that.
+pub const NEED_MOST: u32 = 17;
+
 // Pairs of legs come apart, and a Sprinter's loose legs run crooked. ★ is a first guess: it may be changed once it is measured.
 /// A crooked charge is off by up to this much to either side, and never tracks anybody.
 pub const CROOKED_OFF: f32 = 22.5 * PI / 180.0;

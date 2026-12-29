@@ -385,6 +385,7 @@ impl Sim {
                 if attack == AttackKind::Ram {
                     self.point_ram(i, t);
                 }
+                let total = self.waits_for_sight(i).unwrap_or(total);
                 let target = self.world.pieces[i].target as usize;
                 // Never carry on at a fallen player while someone is standing.
                 let off = self.world.players.get(target).is_none_or(|s| !s.connected || matches!(s.stance, Stance::Down { .. }));
@@ -721,8 +722,8 @@ impl Sim {
                 self.extra[i].recover = a.recover;
                 self.extra[i].travel = a.travel;
                 self.events.push(Event::WindUp { piece: p.id, attack: kind });
-                let late = self.lateness(i) as f32 * DT;
-                self.world.pieces[i].mind = Mind::WindUp { attack: kind, t: 0.0, total: a.wind + late };
+                let more = self.winds_up_longer(i, a.wind);
+                self.world.pieces[i].mind = Mind::WindUp { attack: kind, t: 0.0, total: a.wind + more as f32 * DT };
                 return;
             }
         }
